@@ -19,6 +19,8 @@
 //! Stockfish запускается только когда нужен (ход, оценка, подсказка, разбор)
 //! или когда "new"/"load" пришли с "need":true; "need":false выгружает его.
 
+mod openings;
+
 use serde::{Deserialize, Serialize};
 use shakmaty::fen::Fen;
 use shakmaty::san::San;
@@ -56,6 +58,8 @@ struct Reviewed {
     mark: &'static str,
     /// Лучший ход по мнению Stockfish (SAN), если сыгранный был хуже.
     best: Option<String>,
+    /// Тот же лучший ход в UCI — для стрелки на доске.
+    best_uci: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -84,6 +88,11 @@ struct State {
     review: Option<Vec<Reviewed>>,
     /// Все ходы партии в UCI — для сохранения.
     moves: Vec<String>,
+    /// Расстановка (первое поле FEN) после каждого полухода, начиная с исходной —
+    /// чтобы листать партию без запросов к бэкенду.
+    positions: Vec<String>,
+    /// Название дебюта по справочнику.
+    opening: Option<&'static str>,
 }
 
 struct Engine {
@@ -112,7 +121,13 @@ impl Engine {
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let max_threads = engine_threads();
-        let mut e = Engine { child, stdin, stdout, name: String::new(), level: 20 };
+        let mut e = Engine {
+            child,
+            stdin,
+            stdout,
+            name: String::new(),
+            level: 20,
+        };
         e.send("uci")?;
         for line in e.read_until("uciok")? {
             if let Some(n) = line.strip_prefix("id name ") {
@@ -123,7 +138,10 @@ impl Engine {
         // На телефоне приложение задаёт STOCKFISH_THREADS и STOCKFISH_HASH само.
         // Число потоков потом не меняем: смена Threads стирает память позиций Stockfish.
         e.send(&format!("setoption name Threads value {max_threads}"))?;
-        let hash = std::env::var("STOCKFISH_HASH").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(256);
+        let hash = std::env::var("STOCKFISH_HASH")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(256);
         e.send(&format!("setoption name Hash value {hash}"))?;
         // Шансы на победу/ничью/поражение в строках info (wdl W D L, в промилле).
         e.send("setoption name UCI_ShowWDL value true")?;
@@ -148,7 +166,10 @@ impl Engine {
         loop {
             let mut line = String::new();
             if self.stdout.read_line(&mut line)? == 0 {
-                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Stockfish закрылся"));
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "Stockfish закрылся",
+                ));
             }
             let line = line.trim_end().to_string();
             let done = line.starts_with(prefix);
@@ -172,7 +193,10 @@ impl Engine {
             return Ok(());
         }
         self.level = level;
-        self.send(&format!("setoption name Skill Level value {}", level.min(20)))?;
+        self.send(&format!(
+            "setoption name Skill Level value {}",
+            level.min(20)
+        ))?;
         self.send("isready")?;
         self.read_until("readyok")?;
         Ok(())
@@ -189,39 +213,65 @@ impl Engine {
             None => self.send(&format!("go movetime {movetime_ms}"))?,
         }
         let lines = self.read_until("bestmove")?;
-        let best = lines.last().unwrap().split_whitespace().nth(1).unwrap_or("").to_string();
-        let mut top = Score::default();
-        let mut by_move: HashMap<String, Score> = HashMap::new();
-        for l in lines.iter().filter(|l| l.starts_with("info") && l.contains(" score ")) {
-            if l.contains(" lowerbound") || l.contains(" upperbound") {
-                continue; // неточная оценка посреди перебора
-            }
-            let w: Vec<&str> = l.split_whitespace().collect();
-            let after = |key: &str| w.iter().position(|x| *x == key).map(|i| i + 1);
-            let mut sc = Score::default();
-            if let Some(i) = after("score") {
-                match (w.get(i), w.get(i + 1).and_then(|v| v.parse().ok())) {
-                    (Some(&"cp"), Some(v)) => sc.cp = Some(v),
-                    (Some(&"mate"), Some(v)) => sc.mate = Some(v),
-                    _ => {}
-                }
-            }
-            if let Some(i) = after("wdl") {
-                let n: Vec<u32> = w[i..].iter().take(3).filter_map(|v| v.parse().ok()).collect();
-                if n.len() == 3 {
-                    sc.wdl = Some([n[0], n[1], n[2]]);
-                }
-            }
-            let multipv = after("multipv").and_then(|i| w.get(i)).and_then(|v| v.parse().ok()).unwrap_or(1);
-            if multipv == 1 {
-                top = sc.clone();
-            }
-            if let Some(m) = after("pv").and_then(|i| w.get(i)) {
-                by_move.insert(m.to_string(), sc);
+        Ok(parse_search(&lines))
+    }
+}
+
+/// Разбирает вывод Stockfish до строки bestmove: лучший ход и оценка именно для него.
+fn parse_search(lines: &[String]) -> Search {
+    let best = lines
+        .last()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_string();
+    let mut top = Score::default();
+    let mut by_move: HashMap<String, Score> = HashMap::new();
+    for l in lines
+        .iter()
+        .filter(|l| l.starts_with("info") && l.contains(" score "))
+    {
+        if l.contains(" lowerbound") || l.contains(" upperbound") {
+            continue; // неточная оценка посреди перебора
+        }
+        let w: Vec<&str> = l.split_whitespace().collect();
+        let after = |key: &str| w.iter().position(|x| *x == key).map(|i| i + 1);
+        let mut sc = Score::default();
+        if let Some(i) = after("score") {
+            match (w.get(i), w.get(i + 1).and_then(|v| v.parse().ok())) {
+                (Some(&"cp"), Some(v)) => sc.cp = Some(v),
+                (Some(&"mate"), Some(v)) => sc.mate = Some(v),
+                _ => {}
             }
         }
-        let sc = by_move.remove(&best).unwrap_or(top);
-        Ok(Search { best, cp: sc.cp, mate: sc.mate, wdl: sc.wdl })
+        if let Some(i) = after("wdl") {
+            let n: Vec<u32> = w[i..]
+                .iter()
+                .take(3)
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            if n.len() == 3 {
+                sc.wdl = Some([n[0], n[1], n[2]]);
+            }
+        }
+        let multipv = after("multipv")
+            .and_then(|i| w.get(i))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1);
+        if multipv == 1 {
+            top = sc.clone();
+        }
+        if let Some(m) = after("pv").and_then(|i| w.get(i)) {
+            by_move.insert(m.to_string(), sc);
+        }
+    }
+    let sc = by_move.remove(&best).unwrap_or(top);
+    Search {
+        best,
+        cp: sc.cp,
+        mate: sc.mate,
+        wdl: sc.wdl,
     }
 }
 
@@ -277,7 +327,11 @@ impl Game {
 
     /// Ключ для троекратного повторения: расстановка, очередь, рокировки, взятие на проходе.
     fn rep_key(pos: &Chess) -> String {
-        Self::fen(pos).split(' ').take(4).collect::<Vec<_>>().join(" ")
+        Self::fen(pos)
+            .split(' ')
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     fn play(&mut self, uci: &str) -> Result<(), String> {
@@ -286,10 +340,18 @@ impl Game {
         }
         let pos = self.pos().clone();
         let um: UciMove = uci.parse().map_err(|_| format!("Неверный ход: {uci}"))?;
-        let m = um.to_move(&pos).map_err(|_| format!("Нелегальный ход: {uci}"))?;
+        let m = um
+            .to_move(&pos)
+            .map_err(|_| format!("Нелегальный ход: {uci}"))?;
         let san = San::from_move(&pos, m.clone()).to_string();
         let next = pos.play(m).map_err(|_| format!("Нелегальный ход: {uci}"))?;
-        let suffix = if next.is_checkmate() { "#" } else if next.is_check() { "+" } else { "" };
+        let suffix = if next.is_checkmate() {
+            "#"
+        } else if next.is_check() {
+            "+"
+        } else {
+            ""
+        };
         self.moves_san.push(format!("{san}{suffix}"));
         self.moves_uci.push(uci.to_string());
         self.positions.push(next);
@@ -310,7 +372,11 @@ impl Game {
     fn outcome(&self) -> Option<String> {
         let pos = self.pos();
         if pos.is_checkmate() {
-            let winner = if pos.turn() == Color::White { "чёрные" } else { "белые" };
+            let winner = if pos.turn() == Color::White {
+                "чёрные"
+            } else {
+                "белые"
+            };
             return Some(format!("Мат! Победили {winner}"));
         }
         if pos.is_stalemate() {
@@ -323,7 +389,13 @@ impl Game {
             return Some("Ничья по правилу 50 ходов".into());
         }
         let key = Self::rep_key(pos);
-        if self.positions.iter().filter(|p| Self::rep_key(p) == key).count() >= 3 {
+        if self
+            .positions
+            .iter()
+            .filter(|p| Self::rep_key(p) == key)
+            .count()
+            >= 3
+        {
             return Some("Ничья: троекратное повторение".into());
         }
         None
@@ -361,10 +433,22 @@ impl Game {
                 .map(|m| m.to_uci(CastlingMode::Standard).to_string())
                 .collect()
         };
-        let turn = if pos.turn() == Color::White { "white" } else { "black" };
+        let turn = if pos.turn() == Color::White {
+            "white"
+        } else {
+            "black"
+        };
         let status = outcome.clone().unwrap_or_else(|| {
-            let who = if pos.turn() == Color::White { "белых" } else { "чёрных" };
-            if pos.is_check() { format!("Шах! Ход {who}") } else { format!("Ход {who}") }
+            let who = if pos.turn() == Color::White {
+                "белых"
+            } else {
+                "чёрных"
+            };
+            if pos.is_check() {
+                format!("Шах! Ход {who}")
+            } else {
+                format!("Ход {who}")
+            }
         });
         State {
             board,
@@ -384,6 +468,12 @@ impl Game {
             hint: self.hint.clone(),
             review: self.review.clone(),
             moves: self.moves_uci.clone(),
+            positions: self
+                .positions
+                .iter()
+                .map(|p| Self::fen(p).split(' ').next().unwrap_or("").to_string())
+                .collect(),
+            opening: openings::name(&self.moves_san),
         }
     }
 }
@@ -392,7 +482,13 @@ impl Game {
 fn expected(r: &Search) -> i32 {
     match (r.wdl, r.mate) {
         (Some([w, d, _]), _) => (w + d / 2) as i32,
-        (None, Some(m)) => if m > 0 { 1000 } else { 0 },
+        (None, Some(m)) => {
+            if m > 0 {
+                1000
+            } else {
+                0
+            }
+        }
         _ => 500,
     }
 }
@@ -403,7 +499,13 @@ struct Cache(HashMap<String, (u32, Search)>);
 
 /// Stockfish в полную силу оценивает позицию до глубины `depth`, не дольше `ms`.
 /// Если позицию уже считали не мельче — берём из кэша, движок не трогаем.
-fn analyse(e: &mut Engine, cache: &mut Cache, fen: &str, depth: u32, ms: u32) -> io::Result<Search> {
+fn analyse(
+    e: &mut Engine,
+    cache: &mut Cache,
+    fen: &str,
+    depth: u32,
+    ms: u32,
+) -> io::Result<Search> {
     if let Some((d, r)) = cache.0.get(fen) {
         if *d >= depth {
             return Ok(r.clone());
@@ -424,11 +526,19 @@ fn set_eval(game: &mut Game, r: &Search) {
     let sign = if white { 1 } else { -1 };
     game.eval_cp = r.cp.map(|v| v * sign);
     game.eval_mate = r.mate.map(|v| v * sign);
-    game.eval_wdl = r.wdl.map(|[w, d, l]| if white { [w, d, l] } else { [l, d, w] });
+    game.eval_wdl = r
+        .wdl
+        .map(|[w, d, l]| if white { [w, d, l] } else { [l, d, w] });
 }
 
 /// Разбор: для каждой позиции партии оценка до и после хода.
-fn review(e: &mut Engine, cache: &mut Cache, game: &Game, depth: u32, ms: u32) -> io::Result<Vec<Reviewed>> {
+fn review(
+    e: &mut Engine,
+    cache: &mut Cache,
+    game: &Game,
+    depth: u32,
+    ms: u32,
+) -> io::Result<Vec<Reviewed>> {
     // exp[i] — ожидаемый результат для стороны, которая ходит в позиции i.
     let mut exp = Vec::new();
     let mut best = Vec::new();
@@ -456,7 +566,8 @@ fn review(e: &mut Engine, cache: &mut Cache, game: &Game, depth: u32, ms: u32) -
             5.. => "?!",
             _ => "",
         };
-        let best_san = (!mark.is_empty() && best[i] != game.moves_uci[i])
+        let improve = !mark.is_empty() && best[i] != game.moves_uci[i];
+        let best_san = improve
             .then(|| {
                 let pos = &game.positions[i];
                 let um: UciMove = best[i].parse().ok()?;
@@ -464,7 +575,15 @@ fn review(e: &mut Engine, cache: &mut Cache, game: &Game, depth: u32, ms: u32) -
                 Some(San::from_move(pos, m).to_string())
             })
             .flatten();
-        out.push(Reviewed { ply: i, san: san.clone(), loss, mark, best: best_san });
+        let best_uci = improve.then(|| best[i].clone());
+        out.push(Reviewed {
+            ply: i,
+            san: san.clone(),
+            loss,
+            mark,
+            best: best_san,
+            best_uci,
+        });
     }
     Ok(out)
 }
@@ -472,7 +591,10 @@ fn review(e: &mut Engine, cache: &mut Cache, game: &Game, depth: u32, ms: u32) -
 /// Число производительных ядер (на Apple Silicon — P-ядра), иначе все логические.
 /// Переопределяется переменной окружения STOCKFISH_THREADS.
 fn engine_threads() -> usize {
-    if let Some(n) = std::env::var("STOCKFISH_THREADS").ok().and_then(|v| v.parse().ok()) {
+    if let Some(n) = std::env::var("STOCKFISH_THREADS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
         return n;
     }
     Command::new("sysctl")
@@ -480,7 +602,11 @@ fn engine_threads() -> usize {
         .output()
         .ok()
         .and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse().ok())
-        .unwrap_or_else(|| std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1))
+        .unwrap_or_else(|| {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+        })
 }
 
 /// Время на ход растёт с уровнем: 0 → 50 мс, 20 → 2 с.
@@ -568,7 +694,9 @@ fn main() {
                     Ok(e) if req.cmd == "engine" => {
                         let fen = Game::fen(game.pos());
                         let depth = (game.level < 20).then(|| game.level as u32 + 1);
-                        let r = e.set_level(game.level).and_then(|_| e.search(&fen, depth, movetime(game.level)));
+                        let r = e
+                            .set_level(game.level)
+                            .and_then(|_| e.search(&fen, depth, movetime(game.level)));
                         match r {
                             Err(err) => error = Some(err.to_string()),
                             Ok(r) => {
@@ -581,7 +709,11 @@ fn main() {
                     // Оценка и подсказка — в полную силу, из кэша, если позицию уже считали.
                     Ok(e) if req.cmd != "review" => {
                         let fen = Game::fen(game.pos());
-                        let (depth, ms) = if req.cmd == "hint" { (18, 800) } else { (14, 300) };
+                        let (depth, ms) = if req.cmd == "hint" {
+                            (18, 800)
+                        } else {
+                            (14, 300)
+                        };
                         let depth = req.depth.unwrap_or(depth);
                         match analyse(e, &mut cache, &fen, depth, req.ms.unwrap_or(ms)) {
                             Err(err) => error = Some(err.to_string()),
@@ -593,7 +725,13 @@ fn main() {
                             }
                         }
                     }
-                    Ok(e) => match review(e, &mut cache, &game, req.depth.unwrap_or(14), req.ms.unwrap_or(150)) {
+                    Ok(e) => match review(
+                        e,
+                        &mut cache,
+                        &game,
+                        req.depth.unwrap_or(14),
+                        req.ms.unwrap_or(150),
+                    ) {
                         Ok(r) => game.review = Some(r),
                         Err(err) => error = Some(err.to_string()),
                     },
@@ -611,7 +749,10 @@ fn main() {
                 other => error = Some(format!("Неизвестная команда: {other}")),
             },
         }
-        let name = engine.as_ref().map(|e| e.name.as_str()).unwrap_or("Stockfish не запущен");
+        let name = engine
+            .as_ref()
+            .map(|e| e.name.as_str())
+            .unwrap_or("Stockfish не запущен");
         let json = serde_json::to_string(&game.state(name, error)).unwrap();
         let mut out = stdout.lock();
         let _ = writeln!(out, "{json}");
@@ -619,5 +760,161 @@ fn main() {
     }
     if let Some(e) = engine.take() {
         e.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn game(moves: &str) -> Game {
+        let mut g = Game::new(10);
+        for m in moves.split_whitespace() {
+            g.play(m).unwrap_or_else(|e| panic!("{m}: {e}"));
+        }
+        g
+    }
+
+    #[test]
+    fn fools_mate() {
+        let g = game("f2f3 e7e5 g2g4 d8h4");
+        assert_eq!(g.outcome().as_deref(), Some("Мат! Победили чёрные"));
+        assert_eq!(g.moves_san.last().unwrap(), "Qh4#");
+        let st = g.state("", None);
+        assert!(st.game_over && st.legal.is_empty());
+    }
+
+    #[test]
+    fn castling_is_uci_king_move() {
+        let g = game("e2e4 e7e5 g1f3 b8c6 f1c4 f8c5 e1g1");
+        assert_eq!(g.moves_san.last().unwrap(), "O-O");
+        assert_eq!(g.state("", None).board[63], "");
+        assert_eq!(g.state("", None).board[62], "wK");
+        assert_eq!(g.state("", None).board[61], "wR");
+    }
+
+    #[test]
+    fn en_passant() {
+        let g = game("e2e4 a7a6 e4e5 d7d5 e5d6");
+        let b = g.state("", None).board;
+        assert_eq!(b[19], "wP"); // d6
+        assert_eq!(b[27], ""); // d5 — пешку сняли
+    }
+
+    #[test]
+    fn promotion() {
+        let g = game("a2a4 b7b5 a4b5 a7a6 b5a6 c8b7 a6b7 b8c6 b7a8q");
+        assert_eq!(g.state("", None).board[0], "wQ");
+        assert_eq!(g.moves_san.last().unwrap(), "bxa8=Q");
+    }
+
+    #[test]
+    fn illegal_move_rejected() {
+        let mut g = game("e2e4");
+        assert!(g.play("e2e4").is_err());
+        assert!(g.play("e7e6e").is_err());
+        assert_eq!(g.moves_uci.len(), 1);
+    }
+
+    #[test]
+    fn stalemate() {
+        // Пат за 10 ходов (Сэм Лойд).
+        let g = game(
+            "e2e3 a7a5 d1h5 a8a6 h5a5 h7h5 h2h4 a6h6 a5c7 f7f6 c7d7 e8f7 d7b7 d8d3 b7b8 d3h7 b8c8 f7g6 c8e6",
+        );
+        assert_eq!(g.outcome().as_deref(), Some("Пат — ничья"));
+    }
+
+    #[test]
+    fn threefold_repetition() {
+        let g = game("g1f3 g8f6 f3g1 f6g8 g1f3 g8f6 f3g1 f6g8");
+        assert_eq!(
+            g.outcome().as_deref(),
+            Some("Ничья: троекратное повторение")
+        );
+    }
+
+    #[test]
+    fn undo_restores_position() {
+        let mut g = game("e2e4 e7e5");
+        assert!(g.undo_one());
+        assert_eq!(g.moves_uci, vec!["e2e4"]);
+        assert_eq!(g.pos().turn(), Color::Black);
+        assert!(g.undo_one());
+        assert!(!g.undo_one());
+    }
+
+    #[test]
+    fn positions_follow_moves() {
+        let st = game("e2e4 e7e5").state("", None);
+        assert_eq!(st.positions.len(), 3);
+        assert_eq!(
+            st.positions[0],
+            "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR"
+        );
+        assert_eq!(
+            st.positions[2],
+            "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR"
+        );
+    }
+
+    #[test]
+    fn opening_names() {
+        let name = |m: &str| game(m).state("", None).opening;
+        assert_eq!(name(""), None);
+        assert_eq!(name("e2e4"), Some("Дебют королевской пешки"));
+        assert_eq!(name("e2e4 e7e5 g1f3 b8c6 f1c4"), Some("Итальянская партия"));
+        assert_eq!(
+            name("e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5c6"),
+            Some("Испанская партия, разменный вариант")
+        );
+        // Партия ушла из справочника — остаётся последнее известное название.
+        assert_eq!(
+            name("e2e4 e7e5 g1f3 f7f5 f3e5 d8f6"),
+            Some("Латышский гамбит")
+        );
+        assert_eq!(
+            name("d2d4 g8f6 c2c4 g7g6 b1c3 d7d5"),
+            Some("Защита Грюнфельда")
+        );
+        assert_eq!(
+            name("e2e4 c7c5 g1f3 d7d6 d2d4 c5d4 f3d4 g8f6 b1c3 a7a6"),
+            Some("Сицилианская защита, вариант Найдорфа")
+        );
+    }
+
+    /// Каждая строка справочника — законные ходы, а название находится по ней самой.
+    #[test]
+    fn opening_table_is_legal() {
+        for (line, name) in openings::table() {
+            let mut pos = Chess::default();
+            let mut sans = Vec::new();
+            for san in line.split(' ') {
+                let m = san
+                    .parse::<San>()
+                    .unwrap_or_else(|_| panic!("{line}: {san}"))
+                    .to_move(&pos)
+                    .unwrap_or_else(|_| panic!("{line}: ход {san} невозможен"));
+                sans.push(san.to_string());
+                pos = pos.play(m).unwrap();
+            }
+            assert_eq!(openings::name(&sans), Some(*name), "{line}");
+        }
+    }
+
+    #[test]
+    fn engine_search_parses_chosen_move() {
+        // Строки Stockfish с MultiPV: оценка должна браться у сыгранного хода, а не у последней строки.
+        let lines = [
+            "info depth 3 seldepth 3 multipv 1 score cp 50 wdl 100 850 50 nodes 1 pv e2e4 e7e5",
+            "info depth 3 seldepth 3 multipv 2 score cp 20 wdl 60 880 60 nodes 1 pv d2d4 d7d5",
+            "info depth 3 seldepth 3 multipv 3 score cp -80 lowerbound wdl 10 800 190 nodes 1 pv a2a4 e7e5",
+            "info depth 3 seldepth 3 multipv 3 score cp -90 wdl 5 790 205 nodes 1 pv g2g4 d7d5",
+            "bestmove d2d4 ponder d7d5",
+        ];
+        let r = parse_search(&lines.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(r.best, "d2d4");
+        assert_eq!(r.cp, Some(20));
+        assert_eq!(r.wdl, Some([60, 880, 60]));
     }
 }
