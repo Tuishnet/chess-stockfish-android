@@ -1,0 +1,15 @@
+# Сборка
+*.apk
+backend/target/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+# Бэкенд копируется в APK сборочным скриптом
+android/app/src/main/jniLibs/arm64-v8a/libchessbackend.so
+# Путь к Android SDK на этом Маке
+android/local.properties
+# Ключи подписи никогда не хранить в проекте
+*.jks
+*.keystore
+.DS_Store

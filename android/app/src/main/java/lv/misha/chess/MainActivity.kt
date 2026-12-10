@@ -1,0 +1,781 @@
+package lv.misha.chess
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.zIndex
+import kotlin.math.roundToInt
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+class MainActivity : ComponentActivity() {
+    private val vm: GameViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            val palette = if (isSystemInDarkTheme()) DarkPalette else LightPalette
+            CompositionLocalProvider(LocalPalette provides palette) {
+                Box(Modifier.fillMaxSize().background(palette.background)) { ChessScreen(vm) }
+            }
+        }
+    }
+
+    // Stockfish держим в памяти, только пока игра на экране.
+    override fun onStart() {
+        super.onStart()
+        vm.resume()
+    }
+
+    override fun onStop() {
+        vm.pause()
+        super.onStop()
+    }
+}
+
+// --- Палитра в духе Apple: нейтральные тона, один акцентный цвет ---
+
+data class Palette(
+    val background: Color, val surface: Color, val text: Color, val secondary: Color,
+    val accent: Color, val fill: Color, val separator: Color,
+)
+
+val LightPalette = Palette(
+    background = Color(0xFFF5F5F7), surface = Color.White, text = Color(0xFF1D1D1F),
+    secondary = Color(0xFF86868B), accent = Color(0xFF007AFF), fill = Color(0x14000000),
+    separator = Color(0x1F000000),
+)
+val DarkPalette = Palette(
+    background = Color.Black, surface = Color(0xFF1C1C1E), text = Color(0xFFF5F5F7),
+    secondary = Color(0xFF8E8E93), accent = Color(0xFF0A84FF), fill = Color(0x1FFFFFFF),
+    separator = Color(0x29FFFFFF),
+)
+val LocalPalette = staticCompositionLocalOf { LightPalette }
+
+data class BoardTheme(val name: String, val light: Color, val dark: Color)
+
+val BoardThemes = listOf(
+    BoardTheme("Классика", Color(0xFFEDEBE4), Color(0xFFB3A898)),
+    BoardTheme("Дерево", Color(0xFFEBD3AE), Color(0xFFA9774B)),
+    BoardTheme("Мрамор", Color(0xFFE9E9EB), Color(0xFF9FA3AA)),
+    BoardTheme("Зелёная", Color(0xFFEBEED3), Color(0xFF739552)),
+    BoardTheme("Синяя", Color(0xFFDFE6EC), Color(0xFF7F99AD)),
+)
+
+private val MarkColors = mapOf("??" to Color(0xFFFF3B30), "?" to Color(0xFFFF9500), "?!" to Color(0xFFE0B000))
+
+private fun Modifier.noRippleClick(onClick: () -> Unit) = composed {
+    clickable(remember { MutableInteractionSource() }, indication = null, onClick = onClick)
+}
+
+@Composable
+fun ChessScreen(vm: GameViewModel) {
+    val p = LocalPalette.current
+    var showNewGame by remember { mutableStateOf(false) }
+
+    vm.startupError?.let {
+        Box(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp)) { Text(it, color = p.text) }
+        return
+    }
+    val s = vm.state
+
+    val view = LocalView.current
+    // Экран не гаснет, только пока идут шахматные часы; иначе гаснет как обычно.
+    val keepOn = vm.clockActive
+    DisposableEffect(keepOn) {
+        view.keepScreenOn = keepOn
+        onDispose { view.keepScreenOn = false }
+    }
+
+    if (!vm.vsEngine) {
+        TwoPlayerScreen(vm) { showNewGame = true }
+    } else Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(20.dp))
+
+        // Соперник
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                Text("Stockfish", color = p.text, fontSize = 28.sp,
+                    fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text(vm.level.name, color = p.secondary, fontSize = 15.sp)
+            }
+            (vm.chances(vm.playerIsWhite)?.takeIf { !vm.isOver }?.let { "Шансы ${it.first}%" }
+                ?: evalText(s)?.takeIf { vm.showChances })?.let {
+                Text(it, color = p.secondary, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                    modifier = Modifier.clip(RoundedCornerShape(50)).background(p.fill)
+                        .padding(horizontal = 10.dp, vertical = 4.dp))
+            }
+        }
+
+        Spacer(Modifier.weight(0.6f))
+        CapturedRow(vm.captured(!vm.playerIsWhite), Modifier.fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        Board(vm)
+        Spacer(Modifier.height(6.dp))
+        CapturedRow(vm.captured(vm.playerIsWhite), Modifier.fillMaxWidth())
+        Spacer(Modifier.height(16.dp))
+
+        // Статус
+        AnimatedContent(vm.statusText, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "status") {
+            Text(it, color = p.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        }
+        s?.error?.let { Text(it, color = Color(0xFFFF3B30), fontSize = 13.sp) }
+        Spacer(Modifier.height(8.dp))
+        MovesLine(s?.history.orEmpty())
+
+        Spacer(Modifier.weight(1f))
+        Spacer(Modifier.height(16.dp))
+
+        Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("Отменить", Modifier.weight(1f), filled = false,
+                enabled = !vm.thinking && !s?.history.isNullOrEmpty()) { vm.undo() }
+            if (vm.showHints || vm.isOver) HintPill(vm, Modifier.weight(1f), enabled = !vm.thinking)
+            Pill("Новая партия", Modifier.weight(1.2f), filled = true) { showNewGame = true }
+        }
+    }
+
+    if (showNewGame) NewGameSheet(vm) { showNewGame = false }
+    if (vm.reviewing || vm.review != null) ReviewSheet(vm)
+    if (vm.pendingPromotion.isNotEmpty()) PromotionOverlay(vm, rotated = !vm.vsEngine && vm.movingColor == "b")
+}
+
+/** «Подсказка» во время партии, «Разбор» после неё. */
+@Composable
+fun HintPill(vm: GameViewModel, modifier: Modifier, enabled: Boolean) {
+    when {
+        vm.isOver -> Pill("Разбор", modifier, filled = false,
+            enabled = !vm.state?.history.isNullOrEmpty()) { vm.startReview() }
+        else -> Pill(when {
+            vm.hintLoading -> "Думаю…"
+            vm.hintMove != null -> "Скрыть"
+            else -> "Подсказка"
+        }, modifier, filled = false, enabled = enabled && !vm.hintLoading) { vm.hint() }
+    }
+}
+
+/**
+ * Вдвоём: телефон лежит на столе между игроками. Чёрные сидят сверху — их панель
+ * и фигуры развёрнуты к ним.
+ */
+@Composable
+fun TwoPlayerScreen(vm: GameViewModel, onNewGame: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        PlayerPanel(vm, white = false, onNewGame, Modifier.weight(1f).fillMaxWidth().rotate(180f))
+        Board(vm, rotateBlack = true)
+        PlayerPanel(vm, white = true, onNewGame, Modifier.weight(1f).fillMaxWidth())
+    }
+}
+
+@Composable
+fun PlayerPanel(vm: GameViewModel, white: Boolean, onNewGame: () -> Unit, modifier: Modifier) {
+    val p = LocalPalette.current
+    val s = vm.state
+    val me = if (white) "white" else "black"
+    val myTurn = s != null && !vm.isOver && s.turn == me
+    val over = vm.isOver
+    val status = when {
+        s == null -> ""
+        vm.flagged != null -> if (vm.flagged == me) "Время вышло" else "Победа!"
+        s.gameOver && s.status.startsWith("Мат") ->
+            if (s.status.endsWith(if (white) "белые" else "чёрные")) "Победа!" else "Мат"
+        s.gameOver -> s.status
+        myTurn && s.inCheck -> "Шах · ваш ход"
+        myTurn -> "Ваш ход"
+        else -> "Ход соперника"
+    }
+    Column(modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.Center) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "st") {
+                    Text(it, color = if (myTurn || over) p.text else p.secondary,
+                        fontSize = if (myTurn || over) 26.sp else 20.sp,
+                        fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (white) "Белые" else "Чёрные", color = p.secondary, fontSize = 15.sp)
+                    Spacer(Modifier.width(8.dp))
+                    CapturedRow(vm.captured(white))
+                }
+            }
+            Chances(vm.chances(white).takeIf { !over })
+        }
+        if (vm.clockMinutes > 0) {
+            Spacer(Modifier.height(8.dp))
+            Clock(if (white) vm.whiteMs else vm.blackMs, active = myTurn && !s?.history.isNullOrEmpty())
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("Отменить", Modifier.weight(1f), filled = false,
+                enabled = !s?.history.isNullOrEmpty() && vm.flagged == null) { vm.undo() }
+            if (vm.showHints || over) HintPill(vm, Modifier.weight(1f), enabled = myTurn)
+            Pill("Новая партия", Modifier.weight(1.2f), filled = false) { onNewGame() }
+        }
+    }
+}
+
+/** Шахматные часы одного игрока. */
+@Composable
+fun Clock(ms: Long, active: Boolean) {
+    val p = LocalPalette.current
+    val total = (ms + 999) / 1000
+    val text = if (ms < 10_000) "0:%02d.%d".format(ms / 1000, (ms % 1000) / 100)
+    else "%d:%02d".format(total / 60, total % 60)
+    val color = when {
+        active && ms < 30_000 -> Color(0xFFFF3B30)
+        active -> p.text
+        else -> p.secondary
+    }
+    Text(text, color = color, fontSize = 30.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace,
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (active) p.fill else Color.Transparent)
+            .padding(horizontal = 12.dp, vertical = 2.dp))
+}
+
+/** Взятые фигуры соперника и перевес в материале. */
+@Composable
+fun CapturedRow(c: Pair<List<String>, Int>, modifier: Modifier = Modifier) {
+    val p = LocalPalette.current
+    Row(modifier.height(22.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+        for (piece in c.first) Image(painterResource(pieceRes(piece)), null, Modifier.size(20.dp))
+        if (c.second > 0) Text("+${c.second}", color = p.secondary, fontSize = 13.sp,
+            fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 12.dp))
+    }
+}
+
+/** Шансы игрока по оценке Stockfish: проценты и тонкая полоска победа/ничья/поражение. */
+@Composable
+fun Chances(c: Triple<Int, Int, Int>?) {
+    val p = LocalPalette.current
+    Column(Modifier.width(130.dp), horizontalAlignment = Alignment.End) {
+        if (c == null) return@Column
+        Text("${c.first}%", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+        Text("шанс победы", color = p.secondary, fontSize = 13.sp)
+        Text("ничья ${c.second}%", color = p.secondary, fontSize = 13.sp)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)) {
+            if (c.first > 0) Box(Modifier.weight(c.first.toFloat()).fillMaxHeight().background(p.accent))
+            if (c.second > 0) Box(Modifier.weight(c.second.toFloat()).fillMaxHeight().background(p.separator))
+            if (c.third > 0) Box(Modifier.weight(c.third.toFloat()).fillMaxHeight().background(p.fill))
+        }
+    }
+}
+
+@Composable
+fun Pill(text: String, modifier: Modifier = Modifier, filled: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val p = LocalPalette.current
+    Box(
+        modifier.height(50.dp).clip(RoundedCornerShape(14.dp))
+            .background(if (filled) p.accent else p.fill)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val color = when {
+            filled -> Color.White
+            enabled -> p.accent
+            else -> p.secondary.copy(alpha = 0.5f)
+        }
+        Text(text, color = color, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+    }
+}
+
+@Composable
+fun MovesLine(history: List<String>) {
+    val p = LocalPalette.current
+    val scroll = rememberScrollState()
+    LaunchedEffect(history.size) { scroll.animateScrollTo(scroll.maxValue) }
+    val text = history.chunked(2).mapIndexed { n, m -> "${n + 1}. ${m.joinToString(" ")}" }.joinToString("   ")
+    Box(Modifier.fillMaxWidth().horizontalScroll(scroll), contentAlignment = Alignment.Center) {
+        Text(text.ifEmpty { " " }, color = p.secondary, fontSize = 15.sp, maxLines = 1, softWrap = false)
+    }
+}
+
+/**
+ * Доска: клетки, стрелка подсказки и фигуры отдельными слоями, чтобы фигура
+ * могла плавно ехать по доске и тянуться за пальцем.
+ */
+@Composable
+fun Board(vm: GameViewModel, rotateBlack: Boolean = false) {
+    val p = LocalPalette.current
+    val s = vm.state
+    val theme = BoardThemes.getOrElse(vm.themeIndex) { BoardThemes[0] }
+    val haptic = LocalHapticFeedback.current
+    val targets = vm.selected?.let { vm.targets(it) }.orEmpty()
+    val last = vm.lastMoveSquares
+    val check = vm.checkedKing
+    val shape = RoundedCornerShape(14.dp)
+
+    // Перетаскивание
+    var dragFrom by remember { mutableStateOf<Int?>(null) }
+    var dragPos by remember { mutableStateOf(Offset.Zero) }
+    var dropped by remember { mutableStateOf<String?>(null) }
+
+    // Анимация последнего хода: фигура едет с исходной клетки
+    val progress = remember { Animatable(1f) }
+    var animMove by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+    var prevMoves by remember { mutableStateOf(s?.moves.orEmpty()) }
+    LaunchedEffect(s?.moves) {
+        val moves = s?.moves.orEmpty()
+        val isNew = moves.size == prevMoves.size + 1 && moves.dropLast(1) == prevMoves
+        prevMoves = moves
+        animMove = null
+        progress.snapTo(1f)
+        val lm = moves.lastOrNull()
+        val wasDropped = dropped?.let { lm?.startsWith(it) } == true
+        dropped = null
+        if (isNew && lm != null && !wasDropped) {
+            val f = GameViewModel.index(lm.substring(0, 2))
+            val t = GameViewModel.index(lm.substring(2, 4))
+            if (f != null && t != null) {
+                animMove = f to t
+                progress.snapTo(0f)
+                progress.animateTo(1f, tween(220, easing = FastOutSlowInEasing))
+                animMove = null
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().aspectRatio(1f)
+            .shadow(16.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
+            .clip(shape)
+    ) {
+        val sqPx = constraints.maxWidth / 8f
+        val sqDp = maxWidth / 8
+        fun squareAt(o: Offset) = vm.index((o.y / sqPx).toInt().coerceIn(0, 7), (o.x / sqPx).toInt().coerceIn(0, 7))
+
+        // Слой 1: клетки, подсветка, шах, возможные ходы
+        Column(Modifier.fillMaxSize()) {
+            for (row in 0 until 8) {
+                Row(Modifier.weight(1f)) {
+                    for (col in 0 until 8) {
+                        val i = vm.index(row, col)
+                        val piece = s?.board?.getOrNull(i).orEmpty()
+                        val tint by animateColorAsState(
+                            when {
+                                vm.selected == i -> Color(0x5C007AFF)
+                                i in last -> Color(0x4DF2C14E)
+                                else -> Color.Transparent
+                            }, label = "sq",
+                        )
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight()
+                                .background(if ((row + col) % 2 == 0) theme.light else theme.dark)
+                                .background(tint),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (check == i) Box(Modifier.fillMaxSize().background(
+                                Brush.radialGradient(listOf(Color(0xB3FF3B30), Color.Transparent))))
+                            if (i in targets) {
+                                if (piece.isEmpty()) Box(Modifier.fillMaxSize(0.28f).clip(CircleShape).background(Color(0x33000000)))
+                                else Box(Modifier.fillMaxSize(0.92f).border(4.dp, Color(0x33000000), CircleShape))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Слой 2: фигуры
+        s?.board?.forEachIndexed { i, piece ->
+            if (piece.isEmpty()) return@forEachIndexed
+            val dragging = i == dragFrom
+            val animating = animMove?.second == i
+            Image(
+                painterResource(pieceRes(piece)), null,
+                Modifier
+                    .zIndex(if (dragging) 2f else if (animating) 1f else 0f)
+                    .offset {
+                        val am = animMove
+                        val x: Float
+                        val y: Float
+                        when {
+                            dragging -> { x = dragPos.x - sqPx / 2; y = dragPos.y - sqPx / 2 }
+                            am != null && am.second == i -> {
+                                val k = 1f - progress.value
+                                x = (vm.screenCol(i) + (vm.screenCol(am.first) - vm.screenCol(i)) * k) * sqPx
+                                y = (vm.screenRow(i) + (vm.screenRow(am.first) - vm.screenRow(i)) * k) * sqPx
+                            }
+                            else -> { x = vm.screenCol(i) * sqPx; y = vm.screenRow(i) * sqPx }
+                        }
+                        IntOffset(x.roundToInt(), y.roundToInt())
+                    }
+                    .size(sqDp)
+                    .graphicsLayer {
+                        val k = if (dragging) 1.2f else 1f
+                        scaleX = k; scaleY = k
+                        rotationZ = if (rotateBlack && piece[0] == 'b') 180f else 0f
+                    }
+                    .padding(sqDp * 0.04f),
+            )
+        }
+
+        // Слой 3: стрелка подсказки
+        vm.hintMove?.let { hint ->
+            val f = GameViewModel.index(hint.substring(0, 2))
+            val t = GameViewModel.index(hint.substring(2, 4))
+            if (f != null && t != null) {
+                val color = p.accent.copy(alpha = 0.8f)
+                Canvas(Modifier.fillMaxSize().zIndex(3f)) {
+                    val sq = size.width / 8
+                    fun center(i: Int) = Offset((vm.screenCol(i) + 0.5f) * sq, (vm.screenRow(i) + 0.5f) * sq)
+                    val a = center(f)
+                    val b = center(t)
+                    val d = b - a
+                    val u = d / d.getDistance()
+                    val head = sq * 0.42f
+                    drawLine(color, a, b - u * head * 0.8f, strokeWidth = sq * 0.16f, cap = StrokeCap.Round)
+                    val n = Offset(-u.y, u.x) * (head * 0.6f)
+                    val base = b - u * head
+                    drawPath(Path().apply {
+                        moveTo(b.x, b.y); lineTo(base.x + n.x, base.y + n.y); lineTo(base.x - n.x, base.y - n.y); close()
+                    }, color)
+                }
+            }
+        }
+
+        // Слой 4: касания и перетаскивание.
+        // Перетаскивание — только если палец сдвинулся, начав со своей фигуры.
+        // Всё остальное, даже касание со сдвигом, — обычное нажатие на клетку, где палец коснулся.
+        Box(
+            Modifier.fillMaxSize().zIndex(10f)
+                .pointerInput(sqPx) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown()
+                        val start = squareAt(down.position)
+                        val slop = viewConfiguration.touchSlop
+                        var dragging = false
+                        var pos = down.position
+                        while (true) {
+                            val ch = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                            pos = ch.position
+                            if (!ch.pressed) break
+                            if (!dragging && (pos - down.position).getDistance() > slop && vm.canPick(start)) {
+                                dragging = true
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                vm.select(start)
+                                dragFrom = start
+                            }
+                            if (dragging) {
+                                dragPos = pos
+                                ch.consume()
+                            }
+                        }
+                        if (dragging) {
+                            dragFrom = null
+                            val t = squareAt(pos)
+                            if (t != start && t in vm.targets(start)) {
+                                dropped = GameViewModel.name(start) + GameViewModel.name(t)
+                                vm.tap(t)
+                            }
+                        } else {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            vm.tap(start)
+                        }
+                    }
+                }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun NewGameSheet(vm: GameViewModel, onDismiss: () -> Unit) {
+    val p = LocalPalette.current
+    var color by remember { mutableStateOf<Boolean?>(vm.playerIsWhite) }
+    var level by remember { mutableStateOf(vm.level) }
+    var engine by remember { mutableStateOf(vm.vsEngine) }
+    var clock by remember { mutableIntStateOf(vm.clockMinutes) }
+    var hints by remember { mutableStateOf(vm.showHints) }
+    var chances by remember { mutableStateOf(vm.showChances) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = p.background, dragHandle = {
+        Box(Modifier.padding(top = 8.dp).size(36.dp, 5.dp).clip(CircleShape).background(p.separator))
+    }) {
+        Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
+            Text("Новая партия", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 12.dp, bottom = 20.dp))
+
+            SectionTitle("Соперник")
+            Segmented(listOf("Stockfish" to true, "Вдвоём" to false), engine) { engine = it }
+
+            if (!engine) {
+                Text("Положите телефон на стол между собой. Чёрные садятся сверху — их сторона развёрнута к ним.",
+                    color = p.secondary, fontSize = 15.sp, modifier = Modifier.padding(start = 4.dp, top = 12.dp))
+                Spacer(Modifier.height(24.dp))
+                SectionTitle("Часы")
+                Segmented(listOf("Без часов" to 0, "5 мин" to 5, "10 мин" to 10, "15 мин" to 15), clock) { clock = it }
+            } else {
+                Spacer(Modifier.height(24.dp))
+                SectionTitle("Играю")
+                Segmented(listOf("Белыми" to true, "Случайно" to null, "Чёрными" to false), color) { color = it }
+
+                Spacer(Modifier.height(24.dp))
+                SectionTitle("Сила")
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
+                    GameViewModel.Levels.forEachIndexed { n, l ->
+                        if (n > 0) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
+                        Row(
+                            Modifier.fillMaxWidth().clickable { level = l }.padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(l.name, color = p.text, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                            if (l == level) Text("✓", color = p.accent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(24.dp))
+            SectionTitle("Помощь")
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
+                ToggleRow("Подсказки", "Кнопка, которая показывает лучший ход", hints) { hints = it }
+                Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
+                ToggleRow("Шансы на победу",
+                    if (engine) "Оценка Stockfish вверху экрана" else "Stockfish оценивает каждый ход — расходует батарею",
+                    chances) { chances = it }
+            }
+
+            Spacer(Modifier.height(28.dp))
+            Pill("Начать", Modifier.fillMaxWidth(), filled = true) {
+                vm.newGame(color, level, engine, clock, hints, chances)
+                onDismiss()
+            }
+
+            // Оформление применяется сразу, без новой партии
+            Spacer(Modifier.height(32.dp))
+            SectionTitle("Доска")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                BoardThemes.forEachIndexed { n, t ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.noRippleClick { vm.setTheme(n) }) {
+                        Column(Modifier.size(52.dp).clip(RoundedCornerShape(12.dp))
+                            .border(if (vm.themeIndex == n) 3.dp else 0.dp,
+                                if (vm.themeIndex == n) p.accent else Color.Transparent, RoundedCornerShape(12.dp))) {
+                            for (r in 0..1) Row(Modifier.weight(1f)) {
+                                for (c in 0..1) Box(Modifier.weight(1f).fillMaxHeight()
+                                    .background(if ((r + c) % 2 == 0) t.light else t.dark))
+                            }
+                        }
+                        Text(t.name, color = if (vm.themeIndex == n) p.text else p.secondary, fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().noRippleClick { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = p.text, fontSize = 17.sp)
+            Text(subtitle, color = p.secondary, fontSize = 13.sp)
+        }
+        Spacer(Modifier.width(12.dp))
+        Switch(checked, onChange, colors = SwitchDefaults.colors(
+            checkedTrackColor = Color(0xFF34C759), checkedThumbColor = Color.White,
+            uncheckedTrackColor = p.fill, uncheckedBorderColor = Color.Transparent, uncheckedThumbColor = Color.White))
+    }
+}
+
+/** Разбор партии: зевки, ошибки и неточности каждого игрока. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReviewSheet(vm: GameViewModel) {
+    val p = LocalPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = { vm.closeReview() }, sheetState = sheetState, containerColor = p.background, dragHandle = {
+        Box(Modifier.padding(top = 8.dp).size(36.dp, 5.dp).clip(CircleShape).background(p.separator))
+    }) {
+        Column(Modifier.navigationBarsPadding().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+            Text("Разбор партии", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                modifier = Modifier.padding(top = 12.dp, bottom = 16.dp))
+            val r = vm.review
+            if (r == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 24.dp)) {
+                    CircularProgressIndicator(Modifier.size(22.dp), color = p.accent, strokeWidth = 2.5.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text("Stockfish проверяет каждый ход…", color = p.secondary, fontSize = 16.sp)
+                }
+                return@Column
+            }
+            val names = if (vm.vsEngine) {
+                if (vm.playerIsWhite) "Вы" to "Stockfish" else "Stockfish" to "Вы"
+            } else "Белые" to "Чёрные"
+            for ((white, who) in listOf(true to names.first, false to names.second)) {
+                val mine = r.filter { (it.ply % 2 == 0) == white }
+                fun n(m: String) = mine.count { it.mark == m }
+                Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(who, color = p.text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(96.dp))
+                    Text(listOf(
+                        plural(n("??"), "зевок", "зевка", "зевков"),
+                        plural(n("?"), "ошибка", "ошибки", "ошибок"),
+                        plural(n("?!"), "неточность", "неточности", "неточностей"),
+                    ).joinToString(" · "), color = p.secondary, fontSize = 14.sp)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp).clip(RoundedCornerShape(12.dp)).background(p.surface)) {
+                items(r.chunked(2)) { pair ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)) {
+                        Text("${pair[0].ply / 2 + 1}.", color = p.secondary, fontSize = 15.sp, modifier = Modifier.width(36.dp))
+                        for (m in pair) ReviewCell(m, Modifier.weight(1f))
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+            Text("?? зевок — шансы упали на 20% и больше, ? ошибка — на 10%, ?! неточность — на 5%.",
+                color = p.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
+        }
+    }
+}
+
+@Composable
+private fun ReviewCell(m: GameState.Reviewed, modifier: Modifier) {
+    val p = LocalPalette.current
+    Column(modifier) {
+        Row {
+            Text(m.san, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            if (m.mark.isNotEmpty()) Text(m.mark, color = MarkColors[m.mark] ?: p.text, fontSize = 15.sp,
+                fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 2.dp))
+        }
+        m.best?.let { Text("лучше $it", color = p.secondary, fontSize = 12.sp) }
+    }
+}
+
+fun plural(n: Int, one: String, few: String, many: String): String {
+    val w = when {
+        n % 10 == 1 && n % 100 != 11 -> one
+        n % 10 in 2..4 && n % 100 !in 12..14 -> few
+        else -> many
+    }
+    return "$n $w"
+}
+
+@Composable
+private fun <T> Segmented(options: List<Pair<String, T>>, selected: T, onSelect: (T) -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.fill).padding(3.dp)) {
+        for ((label, value) in options) {
+            val sel = selected == value
+            Box(
+                Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (sel) p.surface else Color.Transparent)
+                    .noRippleClick { onSelect(value) },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, color = p.text, fontSize = 15.sp,
+                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(text.uppercase(), color = LocalPalette.current.secondary, fontSize = 13.sp,
+        letterSpacing = 0.3.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+}
+
+/** Выбор фигуры при превращении. [rotated] — развернуть к игроку напротив. */
+@Composable
+fun PromotionOverlay(vm: GameViewModel, rotated: Boolean) {
+    val p = LocalPalette.current
+    val color = vm.movingColor
+    Box(Modifier.fillMaxSize().background(Color(0x66000000)).noRippleClick { vm.pendingPromotion = emptyList() },
+        contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.rotate(if (rotated) 180f else 0f).padding(32.dp).clip(RoundedCornerShape(20.dp))
+                .background(p.surface).noRippleClick {}.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("Превратить пешку в", color = p.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                for (uci in vm.pendingPromotion) {
+                    val piece = color + uci.last().uppercaseChar()
+                    Image(painterResource(pieceRes(piece)), null,
+                        Modifier.size(60.dp).clip(RoundedCornerShape(12.dp)).background(p.fill)
+                            .clickable { vm.play(uci) }.padding(4.dp))
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Text("Отмена", color = p.accent, fontSize = 17.sp,
+                modifier = Modifier.clickable { vm.pendingPromotion = emptyList() }.padding(8.dp))
+        }
+    }
+}
+
+fun pieceRes(code: String): Int = when (code) {
+    "wK" -> R.drawable.w_k; "wQ" -> R.drawable.w_q; "wR" -> R.drawable.w_r
+    "wB" -> R.drawable.w_b; "wN" -> R.drawable.w_n; "wP" -> R.drawable.w_p
+    "bK" -> R.drawable.b_k; "bQ" -> R.drawable.b_q; "bR" -> R.drawable.b_r
+    "bB" -> R.drawable.b_b; "bN" -> R.drawable.b_n; else -> R.drawable.b_p
+}
+
+fun evalText(s: GameState?): String? {
+    s ?: return null
+    s.evalMate?.let { return if (it > 0) "Мат белыми за $it" else "Мат чёрными за ${-it}" }
+    return s.evalCp?.let { "%+.1f".format(it / 100.0) }
+}
