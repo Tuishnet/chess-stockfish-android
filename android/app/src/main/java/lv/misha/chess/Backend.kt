@@ -25,10 +25,27 @@ data class GameState(
     val review: List<Reviewed>?,
     /** Все ходы партии в UCI. */
     val moves: List<String>,
+    /** Расстановка (поле FEN) после каждого полухода, начиная с исходной. */
+    val positions: List<String>,
+    /** Название дебюта. */
+    val opening: String?,
 ) {
-    data class Reviewed(val ply: Int, val san: String, val loss: Int, val mark: String, val best: String?)
+    data class Reviewed(
+        val ply: Int, val san: String, val loss: Int, val mark: String, val best: String?, val bestUci: String?,
+    )
 
     companion object {
+        /** 64 клетки от a8 до h1 из расстановки FEN: "" — пусто, иначе "wK", "bP" и т. п. */
+        fun boardFromPlacement(placement: String): List<String> {
+            val out = ArrayList<String>(64)
+            for (c in placement) when {
+                c == '/' -> {}
+                c.isDigit() -> repeat(c.digitToInt()) { out.add("") }
+                else -> out.add((if (c.isUpperCase()) "w" else "b") + c.uppercaseChar())
+            }
+            return out
+        }
+
         private fun JSONArray.strings() = List(length()) { getString(it) }
         private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else getInt(k)
         private fun JSONObject.optStringOrNull(k: String) = if (isNull(k)) null else getString(k)
@@ -53,10 +70,13 @@ data class GameState(
                 review = if (j.isNull("review")) null else j.getJSONArray("review").let { a ->
                     List(a.length()) {
                         val r = a.getJSONObject(it)
-                        Reviewed(r.getInt("ply"), r.getString("san"), r.getInt("loss"), r.getString("mark"), r.optStringOrNull("best"))
+                        Reviewed(r.getInt("ply"), r.getString("san"), r.getInt("loss"), r.getString("mark"),
+                            r.optStringOrNull("best"), r.optStringOrNull("best_uci"))
                     }
                 },
                 moves = j.getJSONArray("moves").strings(),
+                positions = j.getJSONArray("positions").strings(),
+                opening = j.optStringOrNull("opening"),
             )
         }
     }

@@ -40,9 +40,27 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     // Оформление
     var themeIndex by mutableIntStateOf(prefs.getInt("theme", 0)); private set
+    /** В тёмной теме телефона доска становится тёмной. */
+    var autoDarkBoard by mutableStateOf(prefs.getBoolean("autoDark", true)); private set
+
+    // Просмотр партии: номер позиции (0 — начальная), null — текущая позиция.
+    var viewPly by mutableStateOf<Int?>(null); private set
+    // Разбор: выбранный полуход — доска показывает позицию перед ним; review.size — конечная.
+    var reviewPly by mutableIntStateOf(0); private set
+
+    // Конец партии без мата (вдвоём): кто сдался, ничья по соглашению, кто предложил ничью.
+    var resigned by mutableStateOf(prefs.getString("resigned", null)); private set
+    var drawAgreed by mutableStateOf(prefs.getBoolean("drawAgreed", false)); private set
+    var drawOffer by mutableStateOf(prefs.getString("drawOffer", null)); private set
+
+    // Статистика: ключ, засчитанный за текущую партию (чтобы не считать дважды).
+    private var recorded = prefs.getString("recorded", null)
+    var statsVersion by mutableIntStateOf(0); private set
 
     // Шахматные часы (только вдвоём). 0 — без часов.
     var clockMinutes by mutableIntStateOf(prefs.getInt("clock", 0)); private set
+    /** Добавка к часам за каждый ход, секунд. */
+    var clockInc by mutableIntStateOf(prefs.getInt("clockInc", 0)); private set
     var whiteMs by mutableLongStateOf(prefs.getLong("whiteMs", 0)); private set
     var blackMs by mutableLongStateOf(prefs.getLong("blackMs", 0)); private set
     /** Чьё время вышло: "white" / "black". */
@@ -97,6 +115,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             .putBoolean("hints", showHints).putBoolean("chances", showChances)
             .putInt("level", Levels.indexOf(level)).putInt("clock", clockMinutes)
             .putLong("whiteMs", wExact).putLong("blackMs", bExact).putString("flagged", flagged)
+            .putInt("clockInc", clockInc).putString("resigned", resigned).putBoolean("drawAgreed", drawAgreed)
+            .putString("drawOffer", drawOffer)
         state?.let { e.putString("moves", JSONArray(it.moves).toString()) }
         e.apply()
     }
@@ -106,8 +126,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     private val playerColor get() = if (playerIsWhite) "white" else "black"
 
-    /** Партия окончена: мат, ничья или вышло время. */
-    val isOver: Boolean get() = state?.gameOver == true || flagged != null
+    /** Партия окончена: мат, ничья, вышло время, сдача или ничья по соглашению. */
+    val isOver: Boolean get() = state?.gameOver == true || flagged != null || resigned != null || drawAgreed
 
     private val isPlayersTurn
         get() = state?.let { !isOver && (!vsEngine || it.turn == playerColor) } == true && !thinking
@@ -126,17 +146,78 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         return state?.legal.orEmpty().filter { it.startsWith(f) }.mapNotNull { index(it.substring(2, 4)) }.toSet()
     }
 
+    // --- Что показывает доска: текущую позицию, просмотр или разбор ---
+
+    /** Номер показанной позиции; null — текущая. */
+    val shownPly: Int? get() = if (review != null) reviewPly else viewPly
+
+    /** Можно ли ходить на доске (а не смотреть прошлую позицию). */
+    val interactive: Boolean get() = shownPly == null
+
+    val shownBoard: List<String>
+        get() {
+            val s = state ?: return emptyList()
+            val ply = shownPly ?: return s.board
+            return s.positions.getOrNull(ply)?.let { GameState.boardFromPlacement(it) } ?: s.board
+        }
+
     val lastMoveSquares: Set<Int>
-        get() = state?.lastMove?.let { setOfNotNull(index(it.substring(0, 2)), index(it.substring(2, 4))) }.orEmpty()
+        get() {
+            val s = state ?: return emptySet()
+            val ply = shownPly
+            // В разборе ход показывается стрелкой, а не подсветкой (кроме конечной позиции).
+            val m = when {
+                ply == null -> s.lastMove
+                review != null && ply < s.moves.size -> null
+                else -> s.moves.getOrNull(ply - 1)
+            } ?: return emptySet()
+            return setOfNotNull(index(m.substring(0, 2)), index(m.substring(2, 4)))
+        }
 
     val checkedKing: Int?
-        get() = state?.takeIf { it.inCheck }?.let { s -> s.board.indexOf((if (s.turn == "white") "w" else "b") + "K") }
+        get() = state?.takeIf { it.inCheck && interactive }?.let { s -> s.board.indexOf((if (s.turn == "white") "w" else "b") + "K") }
+
+    enum class ArrowKind { Hint, Played, Best }
+    data class Arrow(val uci: String, val kind: ArrowKind, val mark: String = "")
+
+    /** Стрелки: подсказка в партии; в разборе — сыгранный ход и лучший. */
+    val arrows: List<Arrow>
+        get() {
+            val r = review
+            if (r != null) {
+                val m = r.getOrNull(reviewPly) ?: return emptyList()
+                val played = state?.moves?.getOrNull(reviewPly) ?: return emptyList()
+                return listOfNotNull(Arrow(played, ArrowKind.Played, m.mark), m.bestUci?.let { Arrow(it, ArrowKind.Best) })
+            }
+            if (viewPly != null) return emptyList()
+            return listOfNotNull(hintMove?.let { Arrow(it, ArrowKind.Hint) })
+        }
+
+    /** Листать партию: [d] = −1 назад, +1 вперёд. В разборе — по ходам разбора. */
+    fun viewStep(d: Int) {
+        val n = state?.moves?.size ?: return
+        if (review != null) {
+            reviewPly = (reviewPly + d).coerceIn(0, n)
+            return
+        }
+        val next = ((viewPly ?: n) + d).coerceIn(0, n)
+        viewPly = if (next == n) null else next
+        selected = null
+    }
+
+    fun viewLive() {
+        viewPly = null
+    }
+
+    fun selectReview(ply: Int) {
+        reviewPly = ply.coerceIn(0, state?.moves?.size ?: 0)
+    }
 
     /** Можно ли взять эту фигуру (для перетаскивания). */
     fun canPick(i: Int): Boolean {
         val s = state ?: return false
         val own = if (vsEngine) (if (playerIsWhite) "w" else "b") else movingColor
-        return isPlayersTurn && s.board.getOrNull(i)?.startsWith(own) == true
+        return isPlayersTurn && interactive && s.board.getOrNull(i)?.startsWith(own) == true
     }
 
     fun select(i: Int) {
@@ -162,7 +243,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     fun tap(i: Int) {
         val s = state ?: return
-        if (!isPlayersTurn) return
+        if (viewPly != null) { viewLive(); return }
+        if (!isPlayersTurn || review != null) return
         val from = selected
         if (from != null && i in targets(from)) {
             val prefix = name(from) + name(i)
@@ -177,7 +259,137 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     fun play(uci: String) {
         pendingPromotion = emptyList()
         hintMove = null
-        send(JSONObject().put("cmd", "move").put("uci", uci)) { st -> afterPosition(st) }
+        viewPly = null
+        val mover = state?.turn
+        send(JSONObject().put("cmd", "move").put("uci", uci)) { st ->
+            if (st != null && st.error == null) {
+                // Ход соперника отклоняет его предложение ничьей.
+                if (drawOffer != null && drawOffer != mover) drawOffer = null
+                addIncrement(mover, st)
+            }
+            afterPosition(st)
+        }
+    }
+
+    /** Добавка к часам сходившего (со второго хода партии, когда часы уже идут). */
+    private fun addIncrement(mover: String?, st: GameState) {
+        if (vsEngine || clockMinutes == 0 || clockInc == 0 || st.history.size < 2 || isOver) return
+        if (mover == "white") { wExact += clockInc * 1000L; whiteMs = wExact }
+        else { bExact += clockInc * 1000L; blackMs = bExact }
+        save()
+    }
+
+    // --- Сдача и ничья по соглашению (вдвоём) ---
+
+    fun resign(white: Boolean) {
+        if (isOver) return
+        resigned = if (white) "white" else "black"
+        drawOffer = null
+        selected = null
+        finished()
+    }
+
+    fun offerDraw(white: Boolean) {
+        if (isOver) return
+        drawOffer = if (white) "white" else "black"
+        save()
+    }
+
+    fun answerDraw(accept: Boolean) {
+        if (accept && !isOver) {
+            drawAgreed = true
+            selected = null
+        }
+        drawOffer = null
+        finished()
+    }
+
+    /** Партия могла закончиться: сохранить и обновить статистику. */
+    private fun finished() {
+        save()
+        updateStats()
+    }
+
+    // --- Итог, запись партии и статистика ---
+
+    /** Итог в нотации PGN: "1-0", "0-1", "1/2-1/2" или "*" (партия идёт). */
+    val result: String
+        get() {
+            val s = state ?: return "*"
+            return when {
+                flagged != null -> if (flagged == "white") "0-1" else "1-0"
+                resigned != null -> if (resigned == "white") "0-1" else "1-0"
+                drawAgreed -> "1/2-1/2"
+                !s.gameOver -> "*"
+                s.status.contains("Победили белые") -> "1-0"
+                s.status.contains("Победили чёрные") -> "0-1"
+                else -> "1/2-1/2"
+            }
+        }
+
+    /** Партия в формате PGN — его понимают lichess, chess.com и шахматные программы. */
+    fun pgn(): String {
+        val s = state ?: return ""
+        val date = java.text.SimpleDateFormat("yyyy.MM.dd", java.util.Locale.US).format(java.util.Date())
+        val engine = "Stockfish 19 (${level.name})"
+        val (white, black) = when {
+            !vsEngine -> "Белые" to "Чёрные"
+            playerIsWhite -> "Игрок" to engine
+            else -> engine to "Игрок"
+        }
+        val tags = mutableListOf(
+            "Event" to "Шахматы со Stockfish", "Site" to "?", "Date" to date, "Round" to "-",
+            "White" to white, "Black" to black, "Result" to result,
+        )
+        s.opening?.let { tags += "Opening" to it }
+        if (!vsEngine && clockMinutes > 0) tags += "TimeControl" to "${clockMinutes * 60}+$clockInc"
+        if (flagged != null) tags += "Termination" to "time forfeit"
+        val head = tags.joinToString("\n") { (k, v) -> "[$k \"${v.replace("\"", "'")}\"]" }
+        val words = s.history.chunked(2).flatMapIndexed { n, m -> listOf("${n + 1}.") + m } + result
+        val body = StringBuilder()
+        var line = 0
+        for (w in words) {
+            if (line > 0 && line + 1 + w.length > 80) { body.append('\n'); line = 0 }
+            if (line > 0) { body.append(' '); line++ }
+            body.append(w); line += w.length
+        }
+        return "$head\n\n$body\n"
+    }
+
+    /** Ключ статистики для итога партии; null — партия не окончена. */
+    private fun statKey(): String? {
+        val r = result
+        if (r == "*") return null
+        return if (vsEngine) {
+            val win = if (playerIsWhite) "1-0" else "0-1"
+            "stat_${level.skill}_" + when (r) { win -> "w"; "1/2-1/2" -> "d"; else -> "l" }
+        } else "stat_two_" + when (r) { "1-0" -> "white"; "0-1" -> "black"; else -> "draw" }
+    }
+
+    /** Засчитать итог партии один раз; если его отменили (ход назад после мата) — снять. */
+    private fun updateStats() {
+        val key = statKey()
+        if (key == recorded) return
+        val e = prefs.edit()
+        recorded?.let { e.putInt(it, (prefs.getInt(it, 0) - 1).coerceAtLeast(0)) }
+        key?.let { e.putInt(it, prefs.getInt(it, 0) + 1) }
+        recorded = key
+        e.putString("recorded", key).apply()
+        statsVersion++
+    }
+
+    fun stat(key: String) = prefs.getInt(key, 0)
+
+    fun resetStats() {
+        val e = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("stat_") }.forEach { e.remove(it) }
+        e.apply()
+        statsVersion++
+    }
+
+    fun setAutoDark(on: Boolean) {
+        autoDarkBoard = on
+        prefs.edit().putBoolean("autoDark", on).apply()
     }
 
     /** После хода или отмены: против Stockfish — его ход, иначе — пересчёт шансов. */
@@ -232,6 +444,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         if (reviewing || state?.history.isNullOrEmpty()) return
         reviewing = true
         review = null
+        reviewPly = 0
+        viewPly = null
         send(JSONObject().put("cmd", "review")) { st ->
             reviewing = false
             review = st?.review ?: emptyList()
@@ -245,9 +459,16 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     /** Новая партия. [white] = null — цвет случайно. [engine] = false — вдвоём. [clock] — минут на партию. */
     fun newGame(
         white: Boolean? = playerIsWhite, lvl: Level = level, engine: Boolean = vsEngine, clock: Int = clockMinutes,
-        hints: Boolean = showHints, chances: Boolean = showChances,
+        hints: Boolean = showHints, chances: Boolean = showChances, inc: Int = clockInc,
     ) {
         if (thinking || backend == null) return
+        recorded = null
+        prefs.edit().remove("recorded").apply()
+        resigned = null
+        drawAgreed = false
+        drawOffer = null
+        viewPly = null
+        clockInc = if (engine) 0 else inc
         vsEngine = engine
         showHints = hints
         showChances = chances
@@ -296,7 +517,9 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     fun undo() {
         val s = state ?: return
-        if (thinking || flagged != null) return
+        if (thinking || flagged != null || resigned != null || drawAgreed) return
+        viewPly = null
+        drawOffer = null
         selected = null
         hintMove = null
         // Вдвоём отменяем один ход; против Stockfish — свой ход и его ответ.
@@ -356,7 +579,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
             blackMs = bExact
             flagged = if (whiteMs == 0L) "white" else "black"
             selected = null
-            save()
+            finished()
         }
     }
 
@@ -371,6 +594,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 if (st != null && b === backend) {
                     state = st
                     save()
+                    updateStats()
                 }
                 then?.invoke(st)
             }, t0 + minMs)
