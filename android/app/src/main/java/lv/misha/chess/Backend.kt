@@ -27,9 +27,14 @@ data class GameState(
     val moves: List<String>,
     /** Расстановка (поле FEN) после каждого полухода, начиная с исходной. */
     val positions: List<String>,
-    /** Название дебюта. */
-    val opening: String?,
+    /** Название дебюта на трёх языках: ru, en, lv. */
+    val openingNames: List<String>?,
+    /** Итог: white_wins, black_wins, stalemate, insufficient, fifty, repetition; null — партия идёт. */
+    val outcomeCode: String?,
 ) {
+    /** Название дебюта на текущем языке. */
+    val opening: String? get() = openingNames?.let { tr(it[0], it[1], it[2]) }
+
     data class Reviewed(
         val ply: Int, val san: String, val loss: Int, val mark: String, val best: String?, val bestUci: String?,
     )
@@ -76,7 +81,8 @@ data class GameState(
                 },
                 moves = j.getJSONArray("moves").strings(),
                 positions = j.getJSONArray("positions").strings(),
-                opening = j.optStringOrNull("opening"),
+                openingNames = if (j.isNull("opening_names")) null else j.getJSONArray("opening_names").strings(),
+                outcomeCode = j.optStringOrNull("outcome_code"),
             )
         }
     }

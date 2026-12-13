@@ -48,6 +48,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -68,6 +69,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        I18n.update(resources.configuration)
         enableEdgeToEdge()
         setContent {
             val palette = if (isSystemInDarkTheme()) DarkPalette else LightPalette
@@ -81,6 +83,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         vm.resume()
+        vm.checkForUpdate()
     }
 
     override fun onStop() {
@@ -110,16 +113,16 @@ val LocalPalette = staticCompositionLocalOf { LightPalette }
 
 data class BoardTheme(val name: String, val light: Color, val dark: Color)
 
-val BoardThemes = listOf(
-    BoardTheme("Классика", Color(0xFFEDEBE4), Color(0xFFB3A898)),
-    BoardTheme("Дерево", Color(0xFFEBD3AE), Color(0xFFA9774B)),
-    BoardTheme("Мрамор", Color(0xFFE9E9EB), Color(0xFF9FA3AA)),
-    BoardTheme("Зелёная", Color(0xFFEBEED3), Color(0xFF739552)),
-    BoardTheme("Синяя", Color(0xFFDFE6EC), Color(0xFF7F99AD)),
+val BoardThemes get() = listOf(
+    BoardTheme(tr("Классика", "Classic", "Klasika"), Color(0xFFEDEBE4), Color(0xFFB3A898)),
+    BoardTheme(tr("Дерево", "Wood", "Koks"), Color(0xFFEBD3AE), Color(0xFFA9774B)),
+    BoardTheme(tr("Мрамор", "Marble", "Marmors"), Color(0xFFE9E9EB), Color(0xFF9FA3AA)),
+    BoardTheme(tr("Зелёная", "Green", "Zaļā"), Color(0xFFEBEED3), Color(0xFF739552)),
+    BoardTheme(tr("Синяя", "Blue", "Zilā"), Color(0xFFDFE6EC), Color(0xFF7F99AD)),
 )
 
 /** Тёмная доска для тёмной темы телефона: на OLED-экране тёмные клетки почти не тратят энергию. */
-val NightBoard = BoardTheme("Ночь", Color(0xFFAEB3BB), Color(0xFF7C828C))
+val NightBoard get() = BoardTheme(tr("Ночь", "Night", "Nakts"), Color(0xFFAEB3BB), Color(0xFF7C828C))
 
 private val MarkColors = mapOf("??" to Color(0xFFFF3B30), "?" to Color(0xFFFF9500), "?!" to Color(0xFFE0B000))
 
@@ -152,77 +155,148 @@ fun ChessScreen(vm: GameViewModel) {
     // Поделиться партией: запись PGN — в Telegram, почту, на lichess.
     val share = {
         val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_SUBJECT, "Шахматная партия")
+            .putExtra(Intent.EXTRA_SUBJECT, tr("Шахматная партия", "Chess game", "Šaha partija"))
             .putExtra(Intent.EXTRA_TEXT, vm.pgn())
-        ctx.startActivity(Intent.createChooser(send, "Поделиться партией"))
+        ctx.startActivity(Intent.createChooser(send, tr("Поделиться партией", "Share game", "Dalīties ar partiju")))
     }
 
     when {
         vm.reviewing || vm.review != null -> ReviewScreen(vm, share)
         !vm.vsEngine -> TwoPlayerScreen(vm, onNewGame = { showNewGame = true }, onShare = share)
+        isWide() -> Row(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Center) {
+                Board(vm, modifier = Modifier.weight(1f, fill = false))
+            }
+            Spacer(Modifier.width(20.dp))
+            Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                EngineHeader(vm)
+                Spacer(Modifier.height(8.dp))
+                CapturedRow(vm.captured(!vm.playerIsWhite), Modifier.fillMaxWidth())
+                CapturedRow(vm.captured(vm.playerIsWhite), Modifier.fillMaxWidth())
+                Spacer(Modifier.weight(1f))
+                EngineInfo(vm, share)
+                Spacer(Modifier.weight(1f))
+                EngineButtons(vm) { showNewGame = true }
+            }
+        }
         else -> Column(
             Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(20.dp))
-
-            // Соперник
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Text("Stockfish", color = p.text, fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
-                    Text(vm.level.name, color = p.secondary, fontSize = 15.sp)
-                }
-                (vm.chances(vm.playerIsWhite)?.takeIf { !vm.isOver }?.let { "Шансы ${it.first}%" }
-                    ?: evalText(s)?.takeIf { vm.showChances })?.let {
-                    Text(it, color = p.secondary, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                        modifier = Modifier.clip(RoundedCornerShape(50)).background(p.fill)
-                            .padding(horizontal = 10.dp, vertical = 4.dp))
-                }
-            }
-
+            EngineHeader(vm)
             Spacer(Modifier.weight(0.6f))
-            CapturedRow(vm.captured(!vm.playerIsWhite), Modifier.fillMaxWidth())
+            CapturedRow(vm.captured(!vm.playerIsWhite), Modifier.fillMaxWidth().widthIn(max = MaxBoard))
             Spacer(Modifier.height(6.dp))
-            Board(vm)
+            Board(vm, modifier = Modifier.widthIn(max = MaxBoard).fillMaxWidth())
             Spacer(Modifier.height(6.dp))
-            CapturedRow(vm.captured(vm.playerIsWhite), Modifier.fillMaxWidth())
+            CapturedRow(vm.captured(vm.playerIsWhite), Modifier.fillMaxWidth().widthIn(max = MaxBoard))
             Spacer(Modifier.height(14.dp))
-
-            // Статус
-            val viewing = vm.viewPly != null
-            AnimatedContent(if (viewing) "Просмотр партии" else vm.statusText,
-                transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "status") {
-                Text(it, color = p.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-            }
-            s?.error?.let { Text(it, color = Color(0xFFFF3B30), fontSize = 13.sp) }
-            Text(if (viewing) "Нажмите на доску, чтобы вернуться к игре" else s?.opening ?: " ",
-                color = p.secondary, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1,
-                modifier = Modifier.padding(top = 2.dp))
-            Spacer(Modifier.height(4.dp))
-            MovesNav(vm)
-            if (vm.isOver && !s?.history.isNullOrEmpty()) {
-                Text("Поделиться партией", color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { share() }.padding(8.dp))
-            }
-
+            EngineInfo(vm, share)
             Spacer(Modifier.weight(1f))
             Spacer(Modifier.height(12.dp))
-
-            Row(Modifier.fillMaxWidth().padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Pill("Отменить", Modifier.weight(1f), filled = false,
-                    enabled = !vm.thinking && !s?.history.isNullOrEmpty()) { vm.undo() }
-                if (vm.showHints || vm.isOver) HintPill(vm, Modifier.weight(1f), enabled = !vm.thinking)
-                Pill("Новая партия", Modifier.weight(1.2f), filled = true) { showNewGame = true }
-            }
+            EngineButtons(vm) { showNewGame = true }
         }
     }
+
+    vm.update?.let { UpdateBanner(it, vm) }
 
     if (showNewGame) NewGameSheet(vm, onDismiss = { showNewGame = false },
         onStats = { showNewGame = false; showStats = true }, onAbout = { showNewGame = false; showAbout = true })
     if (showStats) StatsSheet(vm) { showStats = false }
-    if (showAbout) AboutSheet { showAbout = false }
+    if (showAbout) AboutSheet(vm) { showAbout = false }
     if (vm.pendingPromotion.isNotEmpty()) PromotionOverlay(vm, rotated = !vm.vsEngine && vm.movingColor == "b")
+}
+
+/** Сообщение о новой версии сверху экрана. */
+@Composable
+fun UpdateBanner(r: Updates.Release, vm: GameViewModel) {
+    val p = LocalPalette.current
+    val ctx = LocalContext.current
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp), contentAlignment = Alignment.TopCenter) {
+        Row(Modifier.widthIn(max = MaxBoard).fillMaxWidth().shadow(12.dp, RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(14.dp)).background(p.surface).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("Вышла версия ${r.version}", "Version ${r.version} is out", "Iznākusi versija ${r.version}"),
+                color = p.text, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(tr("Скачать", "Download", "Lejupielādēt"), color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url)))
+                    vm.skipUpdate()
+                }.padding(10.dp))
+            Text("✕", color = p.secondary, fontSize = 17.sp,
+                modifier = Modifier.clip(CircleShape).clickable { vm.skipUpdate() }.padding(10.dp))
+        }
+    }
+}
+
+/** Наибольший размер доски на планшете, чтобы она не растягивалась на весь экран. */
+val MaxBoard = 640.dp
+
+/** Экран шире, чем выше: телефон лёжа или планшет в альбомной ориентации. */
+@Composable
+fun isWide(): Boolean {
+    val c = androidx.compose.ui.platform.LocalConfiguration.current
+    return c.screenWidthDp > c.screenHeightDp
+}
+
+/** Заголовок: соперник, уровень и шансы. */
+@Composable
+fun EngineHeader(vm: GameViewModel) {
+    val p = LocalPalette.current
+    val s = vm.state
+    Row(Modifier.fillMaxWidth().widthIn(max = MaxBoard), verticalAlignment = Alignment.Bottom) {
+        Column(Modifier.weight(1f)) {
+            Text("Stockfish", color = p.text, fontSize = 28.sp,
+                fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+            Text(vm.level.name, color = p.secondary, fontSize = 15.sp)
+        }
+        (vm.chances(vm.playerIsWhite)?.takeIf { !vm.isOver }?.let { tr("Шансы", "Chances", "Iespējas") + " ${it.first}%" }
+            ?: evalText(s)?.takeIf { vm.showChances })?.let {
+            Text(it, color = p.secondary, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(p.fill)
+                    .padding(horizontal = 10.dp, vertical = 4.dp))
+        }
+    }
+}
+
+/** Статус, дебют, ходы и «Поделиться». */
+@Composable
+fun EngineInfo(vm: GameViewModel, share: () -> Unit) {
+    val p = LocalPalette.current
+    val s = vm.state
+    val viewing = vm.viewPly != null
+    Column(Modifier.widthIn(max = MaxBoard), horizontalAlignment = Alignment.CenterHorizontally) {
+        AnimatedContent(if (viewing) tr("Просмотр партии", "Viewing the game", "Partijas apskate") else vm.statusText,
+            transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "status") {
+            Text(it, Modifier.testTag("status"), color = p.text, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+        }
+        s?.error?.let { Text(it, color = Color(0xFFFF3B30), fontSize = 13.sp) }
+        Text(if (viewing) tr("Нажмите на доску, чтобы вернуться к игре", "Tap the board to return to the game", "Pieskarieties dēlim, lai atgrieztos spēlē") else s?.opening ?: " ",
+            color = p.secondary, fontSize = 13.sp, textAlign = TextAlign.Center, maxLines = 1,
+            modifier = Modifier.padding(top = 2.dp))
+        Spacer(Modifier.height(4.dp))
+        MovesNav(vm)
+        if (vm.isOver && !s?.history.isNullOrEmpty()) {
+            Text(tr("Поделиться партией", "Share game", "Dalīties ar partiju"), color = p.accent, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { share() }.padding(8.dp))
+        }
+    }
+}
+
+/** Кнопки внизу: «Отменить», «Подсказка»/«Разбор», «Новая партия». */
+@Composable
+fun EngineButtons(vm: GameViewModel, onNewGame: () -> Unit) {
+    val s = vm.state
+    Row(Modifier.fillMaxWidth().widthIn(max = MaxBoard).padding(bottom = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Pill(tr("Отменить", "Undo", "Atsaukt"), Modifier.weight(1f), filled = false,
+            enabled = !vm.thinking && !s?.history.isNullOrEmpty()) { vm.undo() }
+        if (vm.showHints || vm.isOver) HintPill(vm, Modifier.weight(1f).testTag("hint"), enabled = !vm.thinking)
+        Pill(tr("Новая партия", "New game", "Jauna partija"), Modifier.weight(1.2f), filled = true) { onNewGame() }
+    }
 }
 
 /** Ходы партии со стрелками: листать назад и вперёд, не отменяя ходы. */
@@ -252,12 +326,12 @@ fun NavButton(text: String, enabled: Boolean, onClick: () -> Unit) {
 @Composable
 fun HintPill(vm: GameViewModel, modifier: Modifier, enabled: Boolean, fontSize: androidx.compose.ui.unit.TextUnit = 15.sp) {
     when {
-        vm.isOver -> Pill("Разбор", modifier, filled = false, fontSize = fontSize,
+        vm.isOver -> Pill(tr("Разбор", "Review", "Analīze"), modifier, filled = false, fontSize = fontSize,
             enabled = !vm.state?.history.isNullOrEmpty()) { vm.startReview() }
         else -> Pill(when {
-            vm.hintLoading -> "Думаю…"
-            vm.hintMove != null -> "Скрыть"
-            else -> "Подсказка"
+            vm.hintLoading -> tr("Думаю…", "Thinking…", "Domāju…")
+            vm.hintMove != null -> tr("Скрыть", "Hide", "Paslēpt")
+            else -> tr("Подсказка", "Hint", "Padoms")
         }, modifier, filled = false, fontSize = fontSize, enabled = enabled && !vm.hintLoading) { vm.hint() }
     }
 }
@@ -268,18 +342,35 @@ fun HintPill(vm: GameViewModel, modifier: Modifier, enabled: Boolean, fontSize: 
  */
 @Composable
 fun TwoPlayerScreen(vm: GameViewModel, onNewGame: () -> Unit, onShare: () -> Unit) {
+    if (isWide()) {
+        // Лёжа: доска в середине, панели игроков по бокам, панель чёрных развёрнута.
+        Row(
+            Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PlayerPanel(vm, white = false, onNewGame, onShare, Modifier.weight(1f).rotate(180f), compact = true)
+            Spacer(Modifier.width(12.dp))
+            Board(vm, rotateBlack = true, modifier = Modifier.fillMaxHeight())
+            Spacer(Modifier.width(12.dp))
+            PlayerPanel(vm, white = true, onNewGame, onShare, Modifier.weight(1f), compact = true)
+        }
+        return
+    }
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        PlayerPanel(vm, white = false, onNewGame, onShare, Modifier.weight(1f).fillMaxWidth().rotate(180f))
-        Board(vm, rotateBlack = true)
-        PlayerPanel(vm, white = true, onNewGame, onShare, Modifier.weight(1f).fillMaxWidth())
+        PlayerPanel(vm, white = false, onNewGame, onShare, Modifier.weight(1f).fillMaxWidth().widthIn(max = MaxBoard).rotate(180f))
+        Board(vm, rotateBlack = true, modifier = Modifier.widthIn(max = MaxBoard).fillMaxWidth())
+        PlayerPanel(vm, white = true, onNewGame, onShare, Modifier.weight(1f).fillMaxWidth().widthIn(max = MaxBoard))
     }
 }
 
 @Composable
-fun PlayerPanel(vm: GameViewModel, white: Boolean, onNewGame: () -> Unit, onShare: () -> Unit, modifier: Modifier) {
+fun PlayerPanel(
+    vm: GameViewModel, white: Boolean, onNewGame: () -> Unit, onShare: () -> Unit, modifier: Modifier,
+    compact: Boolean = false,
+) {
     val p = LocalPalette.current
     val s = vm.state
     val me = if (white) "white" else "black"
@@ -288,16 +379,16 @@ fun PlayerPanel(vm: GameViewModel, white: Boolean, onNewGame: () -> Unit, onShar
     val over = vm.isOver
     val status = when {
         s == null -> ""
-        vm.flagged != null -> if (vm.flagged == me) "Время вышло" else "Победа!"
-        vm.resigned != null -> if (vm.resigned == me) "Вы сдались" else "Победа!"
-        vm.drawAgreed -> "Ничья по соглашению"
-        s.gameOver && s.status.startsWith("Мат") ->
-            if (s.status.endsWith(if (white) "белые" else "чёрные")) "Победа!" else "Мат"
-        s.gameOver -> s.status
-        vm.drawOffer == opp -> "Соперник предлагает ничью"
-        myTurn && s.inCheck -> "Шах · ваш ход"
-        myTurn -> "Ваш ход"
-        else -> "Ход соперника"
+        vm.flagged != null -> if (vm.flagged == me) tr("Время вышло", "Time is up", "Laiks beidzies") else tr("Победа!", "Victory!", "Uzvara!")
+        vm.resigned != null -> if (vm.resigned == me) tr("Вы сдались", "You resigned", "Jūs padevāties") else tr("Победа!", "Victory!", "Uzvara!")
+        vm.drawAgreed -> tr("Ничья по соглашению", "Draw by agreement", "Neizšķirts pēc vienošanās")
+        s.outcomeCode == "white_wins" || s.outcomeCode == "black_wins" ->
+            if ((s.outcomeCode == "white_wins") == white) tr("Победа!", "Victory!", "Uzvara!") else tr("Мат", "Checkmate", "Mats")
+        s.gameOver -> vm.outcomeText(s.outcomeCode)
+        vm.drawOffer == opp -> tr("Соперник предлагает ничью", "Opponent offers a draw", "Pretinieks piedāvā neizšķirtu")
+        myTurn && s.inCheck -> tr("Шах · ваш ход", "Check · your move", "Šahs · jūsu gājiens")
+        myTurn -> tr("Ваш ход", "Your move", "Jūsu gājiens")
+        else -> tr("Ход соперника", "Opponent's move", "Pretinieka gājiens")
     }
     // «Сдаться» срабатывает со второго нажатия, чтобы не сдаться случайно.
     var confirmResign by remember { mutableStateOf(false) }
@@ -308,16 +399,16 @@ fun PlayerPanel(vm: GameViewModel, white: Boolean, onNewGame: () -> Unit, onShar
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 AnimatedContent(status, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "st") {
-                    Text(it, color = if (myTurn || over || vm.drawOffer == opp) p.text else p.secondary,
+                    Text(it, Modifier.testTag("status_$me"), color = if (myTurn || over || vm.drawOffer == opp) p.text else p.secondary,
                         fontSize = if (over && it.length > 12) 22.sp else if (myTurn || over) 26.sp else 20.sp,
                         fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (white) "Белые" else "Чёрные", color = p.secondary, fontSize = 15.sp)
+                    Text(if (white) tr("Белые", "White", "Baltie") else tr("Чёрные", "Black", "Melnie"), color = p.secondary, fontSize = 15.sp)
                     Spacer(Modifier.width(8.dp))
                     CapturedRow(vm.captured(white))
                 }
-                s?.opening?.let { Text(it, color = p.secondary, fontSize = 13.sp, maxLines = 1) }
+                s?.opening?.let { Text(it, Modifier.testTag("opening_$me"), color = p.secondary, fontSize = 13.sp, maxLines = 1) }
             }
             Chances(vm.chances(white).takeIf { !over })
         }
@@ -326,31 +417,38 @@ fun PlayerPanel(vm: GameViewModel, white: Boolean, onNewGame: () -> Unit, onShar
             Clock(if (white) vm.whiteMs else vm.blackMs, active = myTurn && !s?.history.isNullOrEmpty())
         }
         Spacer(Modifier.height(12.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            when {
-                over -> {
-                    Pill("Разбор", Modifier.weight(1f), filled = false,
-                        enabled = !s?.history.isNullOrEmpty()) { vm.startReview() }
-                    Pill("Поделиться", Modifier.weight(1f), filled = false,
-                        enabled = !s?.history.isNullOrEmpty()) { onShare() }
-                    Pill("Новая партия", Modifier.weight(1.2f), filled = true) { onNewGame() }
-                }
-                vm.drawOffer == opp -> {
-                    Pill("Принять ничью", Modifier.weight(1f), filled = true) { vm.answerDraw(true) }
-                    Pill("Отклонить", Modifier.weight(1f), filled = false) { vm.answerDraw(false) }
-                }
-                else -> {
-                    val small = 14.sp
-                    Pill("Отменить", Modifier.weight(1f), filled = false, fontSize = small,
-                        enabled = !s?.history.isNullOrEmpty()) { vm.undo() }
-                    if (vm.showHints) HintPill(vm, Modifier.weight(1.1f), enabled = myTurn, fontSize = small)
-                    Pill(if (vm.drawOffer == me) "Предложено" else "Ничья", Modifier.weight(0.9f), filled = false,
-                        fontSize = small, enabled = vm.drawOffer == null && !s?.history.isNullOrEmpty()) { vm.offerDraw(white) }
-                    Pill(if (confirmResign) "Точно?" else "Сдаться", Modifier.weight(0.9f), filled = confirmResign,
-                        fontSize = small, enabled = !s?.history.isNullOrEmpty()) {
+        val small = 14.sp
+        val noMoves = s?.history.isNullOrEmpty()
+        // Кнопки: (вес, кнопка). В узкой панели (телефон лёжа) — по две в ряд.
+        val buttons: List<Pair<Float, @Composable (Modifier) -> Unit>> = when {
+            over -> listOf(
+                1f to { m -> Pill(tr("Разбор", "Review", "Analīze"), m.testTag("review_$me"), filled = false, enabled = !noMoves) { vm.startReview() } },
+                1f to { m -> Pill(tr("Поделиться", "Share", "Dalīties"), m, filled = false, enabled = !noMoves) { onShare() } },
+                1.2f to { m -> Pill(tr("Новая партия", "New game", "Jauna partija"), m, filled = true) { onNewGame() } },
+            )
+            vm.drawOffer == opp -> listOf(
+                1f to { m -> Pill(tr("Принять ничью", "Accept draw", "Pieņemt neizšķirtu"), m, filled = true) { vm.answerDraw(true) } },
+                1f to { m -> Pill(tr("Отклонить", "Decline", "Noraidīt"), m, filled = false) { vm.answerDraw(false) } },
+            )
+            else -> listOfNotNull(
+                1f to { m -> Pill(tr("Отменить", "Undo", "Atsaukt"), m, filled = false, fontSize = small, enabled = !noMoves) { vm.undo() } },
+                if (vm.showHints) 1.1f to { m -> HintPill(vm, m, enabled = myTurn, fontSize = small) } else null,
+                0.9f to { m ->
+                    Pill(if (vm.drawOffer == me) tr("Предложено", "Offered", "Piedāvāts") else tr("Ничья", "Draw", "Neizšķirts"), m,
+                        filled = false, fontSize = small, enabled = vm.drawOffer == null && !noMoves) { vm.offerDraw(white) }
+                },
+                0.9f to { m ->
+                    Pill(if (confirmResign) tr("Точно?", "Sure?", "Tiešām?") else tr("Сдаться", "Resign", "Padoties"), m.testTag("resign_$me"),
+                        filled = confirmResign, fontSize = small, enabled = !noMoves) {
                         if (confirmResign) vm.resign(white) else confirmResign = true
                     }
-                }
+                },
+            )
+        }
+        for ((n, row) in (if (compact) buttons.chunked(2) else listOf(buttons)).withIndex()) {
+            if (n > 0) Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for ((w, button) in row) button(Modifier.weight(if (compact) 1f else w))
             }
         }
     }
@@ -392,8 +490,8 @@ fun Chances(c: Triple<Int, Int, Int>?) {
     Column(Modifier.width(130.dp), horizontalAlignment = Alignment.End) {
         if (c == null) return@Column
         Text("${c.first}%", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-        Text("шанс победы", color = p.secondary, fontSize = 13.sp)
-        Text("ничья ${c.second}%", color = p.secondary, fontSize = 13.sp)
+        Text(tr("шанс победы", "chance to win", "uzvaras iespēja"), color = p.secondary, fontSize = 13.sp)
+        Text(tr("ничья", "draw", "neizšķirts") + " ${c.second}%", color = p.secondary, fontSize = 13.sp)
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)) {
             if (c.first > 0) Box(Modifier.weight(c.first.toFloat()).fillMaxHeight().background(p.accent))
@@ -450,7 +548,7 @@ fun MovesLine(history: List<String>, highlight: Int = -1) {
  * могла плавно ехать по доске и тянуться за пальцем.
  */
 @Composable
-fun Board(vm: GameViewModel, rotateBlack: Boolean = false) {
+fun Board(vm: GameViewModel, rotateBlack: Boolean = false, modifier: Modifier = Modifier.fillMaxWidth()) {
     val p = LocalPalette.current
     val s = vm.state
     val board = vm.shownBoard
@@ -493,7 +591,7 @@ fun Board(vm: GameViewModel, rotateBlack: Boolean = false) {
     }
 
     BoxWithConstraints(
-        Modifier.fillMaxWidth().aspectRatio(1f)
+        modifier.aspectRatio(1f).testTag("board")
             .shadow(16.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
             .clip(shape)
     ) {
@@ -655,30 +753,30 @@ fun NewGameSheet(vm: GameViewModel, onDismiss: () -> Unit, onStats: () -> Unit, 
     }) {
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
-            Text("Новая партия", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            Text(tr("Новая партия", "New game", "Jauna partija"), color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 12.dp, bottom = 20.dp))
 
-            SectionTitle("Соперник")
-            Segmented(listOf("Stockfish" to true, "Вдвоём" to false), engine) { engine = it }
+            SectionTitle(tr("Соперник", "Opponent", "Pretinieks"))
+            Segmented(listOf("Stockfish" to true, tr("Вдвоём", "Two players", "Divatā") to false), engine) { engine = it }
 
             if (!engine) {
-                Text("Положите телефон на стол между собой. Чёрные садятся сверху — их сторона развёрнута к ним.",
+                Text(tr("Положите телефон на стол между собой. Чёрные садятся сверху — их сторона развёрнута к ним.", "Put the phone on the table between you. Black sits at the top — their side faces them.", "Nolieciet tālruni uz galda starp jums. Melnie sēž augšpusē — viņu puse ir pagriezta pret viņiem."),
                     color = p.secondary, fontSize = 15.sp, modifier = Modifier.padding(start = 4.dp, top = 12.dp))
                 Spacer(Modifier.height(24.dp))
-                SectionTitle("Часы")
-                Segmented(listOf("Без часов" to 0, "5 мин" to 5, "10 мин" to 10, "15 мин" to 15), clock) { clock = it }
+                SectionTitle(tr("Часы", "Clock", "Pulkstenis"))
+                Segmented(listOf(tr("Без часов", "No clock", "Bez pulksteņa") to 0, tr("5 мин", "5 min", "5 min") to 5, tr("10 мин", "10 min", "10 min") to 10, tr("15 мин", "15 min", "15 min") to 15), clock) { clock = it }
                 if (clock > 0) {
                     Spacer(Modifier.height(16.dp))
-                    SectionTitle("Добавка за ход")
-                    Segmented(listOf("Нет" to 0, "+2 с" to 2, "+3 с" to 3, "+5 с" to 5), inc) { inc = it }
+                    SectionTitle(tr("Добавка за ход", "Increment per move", "Pielikums par gājienu"))
+                    Segmented(listOf(tr("Нет", "None", "Nav") to 0, tr("+2 с", "+2 s", "+2 s") to 2, tr("+3 с", "+3 s", "+3 s") to 3, tr("+5 с", "+5 s", "+5 s") to 5), inc) { inc = it }
                 }
             } else {
                 Spacer(Modifier.height(24.dp))
-                SectionTitle("Играю")
-                Segmented(listOf("Белыми" to true, "Случайно" to null, "Чёрными" to false), color) { color = it }
+                SectionTitle(tr("Играю", "I play", "Spēlēju"))
+                Segmented(listOf(tr("Белыми", "White", "Ar baltajiem") to true, tr("Случайно", "Random", "Nejauši") to null, tr("Чёрными", "Black", "Ar melnajiem") to false), color) { color = it }
 
                 Spacer(Modifier.height(24.dp))
-                SectionTitle("Сила")
+                SectionTitle(tr("Сила", "Strength", "Spēks"))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
                     GameViewModel.Levels.forEachIndexed { n, l ->
                         if (n > 0) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
@@ -694,24 +792,24 @@ fun NewGameSheet(vm: GameViewModel, onDismiss: () -> Unit, onStats: () -> Unit, 
             }
 
             Spacer(Modifier.height(24.dp))
-            SectionTitle("Помощь")
+            SectionTitle(tr("Помощь", "Help", "Palīdzība"))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
-                ToggleRow("Подсказки", "Кнопка, которая показывает лучший ход", hints) { hints = it }
+                ToggleRow(tr("Подсказки", "Hints", "Padomi"), tr("Кнопка, которая показывает лучший ход", "A button that shows the best move", "Poga, kas parāda labāko gājienu"), hints) { hints = it }
                 Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
-                ToggleRow("Шансы на победу",
-                    if (engine) "Оценка Stockfish вверху экрана" else "Stockfish оценивает каждый ход — расходует батарею",
+                ToggleRow(tr("Шансы на победу", "Winning chances", "Uzvaras iespējas"),
+                    if (engine) tr("Оценка Stockfish вверху экрана", "Stockfish evaluation at the top of the screen", "Stockfish novērtējums ekrāna augšā") else tr("Stockfish оценивает каждый ход — расходует батарею", "Stockfish evaluates every move — uses battery", "Stockfish novērtē katru gājienu — tērē akumulatoru"),
                     chances) { chances = it }
             }
 
             Spacer(Modifier.height(28.dp))
-            Pill("Начать", Modifier.fillMaxWidth(), filled = true) {
+            Pill(tr("Начать", "Start", "Sākt"), Modifier.fillMaxWidth(), filled = true) {
                 vm.newGame(color, level, engine, clock, hints, chances, inc)
                 onDismiss()
             }
 
             // Оформление применяется сразу, без новой партии
             Spacer(Modifier.height(32.dp))
-            SectionTitle("Доска")
+            SectionTitle(tr("Доска", "Board", "Dēlis"))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 BoardThemes.forEachIndexed { n, t ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally,
@@ -731,16 +829,29 @@ fun NewGameSheet(vm: GameViewModel, onDismiss: () -> Unit, onStats: () -> Unit, 
             }
             Spacer(Modifier.height(12.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
-                ToggleRow("Тёмная доска в тёмной теме", "Когда на телефоне включена тёмная тема", vm.autoDarkBoard) {
+                ToggleRow(tr("Тёмная доска в тёмной теме", "Dark board in dark theme", "Tumšs dēlis tumšajā motīvā"), tr("Когда на телефоне включена тёмная тема", "When the phone uses the dark theme", "Kad tālrunī ieslēgts tumšais motīvs"), vm.autoDarkBoard) {
                     vm.setAutoDark(it)
                 }
+                Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
+                ToggleRow(tr("Проверять обновления", "Check for updates", "Pārbaudīt atjauninājumus"),
+                    tr("Раз в день спрашивает GitHub, есть ли новая версия", "Asks GitHub once a day whether there is a new version",
+                        "Reizi dienā pārbauda GitHub, vai ir jauna versija"), vm.checkUpdates) { vm.changeCheckUpdates(it) }
             }
 
             Spacer(Modifier.height(24.dp))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
-                LinkRow("Статистика", onStats)
+                LinkRow(tr("Статистика", "Statistics", "Statistika"), onStats)
                 Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
-                LinkRow("О программе", onAbout)
+                LinkRow(tr("О программе", "About", "Par programmu"), onAbout)
+                // Язык приложения задаётся в Android 13+ (системный экран «Язык приложения»).
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    val ctx = LocalContext.current
+                    Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
+                    LinkRow(tr("Язык", "Language", "Valoda") + " · " + tr("Русский", "English", "Latviešu")) {
+                        ctx.startActivity(Intent(android.provider.Settings.ACTION_APP_LOCALE_SETTINGS,
+                            android.net.Uri.fromParts("package", ctx.packageName, null)))
+                    }
+                }
             }
         }
     }
@@ -778,13 +889,26 @@ private fun ToggleRow(title: String, subtitle: String, checked: Boolean, onChang
  */
 @Composable
 fun ReviewScreen(vm: GameViewModel, onShare: () -> Unit) {
+    if (isWide() && vm.review != null) {
+        Row(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Column(Modifier.fillMaxHeight(), verticalArrangement = Arrangement.Center) {
+                Board(vm, modifier = Modifier.weight(1f, fill = false))
+            }
+            Spacer(Modifier.width(20.dp))
+            ReviewPanel(vm, onShare, Modifier.weight(1f), withBoard = false)
+        }
+    } else ReviewPanel(vm, onShare, Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp), withBoard = true)
+}
+
+@Composable
+private fun ReviewPanel(vm: GameViewModel, onShare: () -> Unit, modifier: Modifier, withBoard: Boolean) {
     val p = LocalPalette.current
     val s = vm.state
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 20.dp)) {
+    Column(modifier) {
         Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Разбор партии", color = p.text, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+            Text(tr("Разбор партии", "Game review", "Partijas analīze"), color = p.text, fontSize = 28.sp, fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.5).sp, modifier = Modifier.weight(1f))
-            Text("Готово", color = p.accent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+            Text(tr("Готово", "Done", "Gatavs"), color = p.accent, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { vm.closeReview() }.padding(8.dp))
         }
         val r = vm.review
@@ -792,33 +916,35 @@ fun ReviewScreen(vm: GameViewModel, onShare: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 24.dp)) {
                 CircularProgressIndicator(Modifier.size(22.dp), color = p.accent, strokeWidth = 2.5.dp)
                 Spacer(Modifier.width(12.dp))
-                Text("Stockfish проверяет каждый ход…", color = p.secondary, fontSize = 16.sp)
+                Text(tr("Stockfish проверяет каждый ход…", "Stockfish is checking every move…", "Stockfish pārbauda katru gājienu…"), color = p.secondary, fontSize = 16.sp)
             }
             return@Column
         }
         val names = if (vm.vsEngine) {
-            if (vm.playerIsWhite) "Вы" to "Stockfish" else "Stockfish" to "Вы"
-        } else "Белые" to "Чёрные"
+            if (vm.playerIsWhite) tr("Вы", "You", "Jūs") to "Stockfish" else "Stockfish" to tr("Вы", "You", "Jūs")
+        } else tr("Белые", "White", "Baltie") to tr("Чёрные", "Black", "Melnie")
         for ((white, who) in listOf(true to names.first, false to names.second)) {
             val mine = r.filter { (it.ply % 2 == 0) == white }
             fun n(m: String) = mine.count { it.mark == m }
             Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(who, color = p.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.width(90.dp))
                 Text(listOf(
-                    plural(n("??"), "зевок", "зевка", "зевков"),
-                    plural(n("?"), "ошибка", "ошибки", "ошибок"),
-                    plural(n("?!"), "неточность", "неточности", "неточностей"),
+                    plural(n("??"), Triple("зевок", "зевка", "зевков"), "blunder" to "blunders", Triple("rupjā kļūda", "rupjās kļūdas", "rupjo kļūdu")),
+                    plural(n("?"), Triple("ошибка", "ошибки", "ошибок"), "mistake" to "mistakes", Triple("kļūda", "kļūdas", "kļūdu")),
+                    plural(n("?!"), Triple("неточность", "неточности", "неточностей"), "inaccuracy" to "inaccuracies", Triple("neprecizitāte", "neprecizitātes", "neprecizitāšu")),
                 ).joinToString(" · "), color = p.secondary, fontSize = 14.sp)
             }
         }
         Spacer(Modifier.height(10.dp))
-        Board(vm)
-        Spacer(Modifier.height(10.dp))
+        if (withBoard) {
+            Board(vm, modifier = Modifier.widthIn(max = MaxBoard).fillMaxWidth().align(Alignment.CenterHorizontally))
+            Spacer(Modifier.height(10.dp))
+        }
 
         // Что за ход выбран
         val k = vm.reviewPly
         val m = r.getOrNull(k)
-        val title = if (m == null) "Конец партии · ${vm.result.replace("1/2-1/2", "½–½")}"
+        val title = if (m == null) tr("Конец партии", "End of game", "Partijas beigas") + " · ${vm.result.replace("1/2-1/2", "½–½")}"
             else "${k / 2 + 1}.${if (k % 2 == 1) ".." else ""} ${m.san}${m.mark}"
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             NavButton("‹", enabled = k > 0) { vm.viewStep(-1) }
@@ -827,9 +953,9 @@ fun ReviewScreen(vm: GameViewModel, onShare: () -> Unit) {
                     fontWeight = FontWeight.SemiBold, maxLines = 1)
                 Text(when {
                     m == null -> s.opening ?: " "
-                    m.best != null -> "Лучше ${m.best} — зелёная стрелка"
-                    m.mark.isNotEmpty() -> "Шансы упали на ${m.loss}%"
-                    else -> "Хороший ход"
+                    m.best != null -> tr("Лучше ${m.best} — зелёная стрелка", "Better: ${m.best} — green arrow", "Labāk ${m.best} — zaļā bulta")
+                    m.mark.isNotEmpty() -> tr("Шансы упали на ${m.loss}%", "Chances dropped by ${m.loss}%", "Iespējas kritās par ${m.loss}%")
+                    else -> tr("Хороший ход", "Good move", "Labs gājiens")
                 }, color = p.secondary, fontSize = 13.sp, maxLines = 1)
             }
             NavButton("›", enabled = k < r.size) { vm.viewStep(1) }
@@ -839,7 +965,7 @@ fun ReviewScreen(vm: GameViewModel, onShare: () -> Unit) {
         // Все ходы: нажатие показывает ход на доске
         val list = androidx.compose.foundation.lazy.rememberLazyListState()
         LaunchedEffect(k) { if (k < r.size) list.animateScrollToItem((k / 2 - 2).coerceAtLeast(0)) }
-        LazyColumn(Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(12.dp)).background(p.surface), state = list) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f).testTag("review_list").clip(RoundedCornerShape(12.dp)).background(p.surface), state = list) {
             items(r.chunked(2)) { pair ->
                 Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically) {
@@ -850,8 +976,8 @@ fun ReviewScreen(vm: GameViewModel, onShare: () -> Unit) {
             }
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill("Поделиться", Modifier.weight(1f), filled = false) { onShare() }
-            Pill("Готово", Modifier.weight(1f), filled = true) { vm.closeReview() }
+            Pill(tr("Поделиться", "Share", "Dalīties"), Modifier.weight(1f), filled = false) { onShare() }
+            Pill(tr("Готово", "Done", "Gatavs"), Modifier.weight(1f), filled = true) { vm.closeReview() }
         }
     }
 }
@@ -866,7 +992,7 @@ private fun ReviewCell(m: GameState.Reviewed, selected: Boolean, modifier: Modif
             if (m.mark.isNotEmpty()) Text(m.mark, color = MarkColors[m.mark] ?: p.text, fontSize = 15.sp,
                 fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 2.dp))
         }
-        m.best?.let { Text("лучше $it", color = p.secondary, fontSize = 12.sp) }
+        m.best?.let { Text(tr("лучше", "better", "labāk") + " $it", color = p.secondary, fontSize = 12.sp) }
     }
 }
 
@@ -883,39 +1009,57 @@ fun StatsSheet(vm: GameViewModel, onDismiss: () -> Unit) {
         }) {
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Text("Статистика", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            Text(tr("Статистика", "Statistics", "Statistika"), color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 12.dp, bottom = 20.dp))
-            SectionTitle("Против Stockfish")
+            val (rating, rated) = vm.rating
+            SectionTitle(tr("Ваш рейтинг", "Your rating", "Jūsu reitings"))
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)
+                .padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(if (rated == 0) "—" else "≈ $rating", color = p.text, fontSize = 34.sp, fontWeight = FontWeight.Bold)
+                Text(when {
+                    rated == 0 -> tr("Сыграйте партию против Stockfish", "Play a game against Stockfish", "Izspēlējiet partiju pret Stockfish")
+                    rated < 10 -> plural(rated, Triple("партия", "партии", "партий"), "game" to "games", Triple("partija", "partijas", "partiju")) +
+                        " · " + tr("пока очень приблизительно", "still very rough", "pagaidām ļoti aptuveni")
+                    else -> plural(rated, Triple("партия", "партии", "партий"), "game" to "games", Triple("partija", "partijas", "partiju"))
+                }, color = p.secondary, fontSize = 14.sp)
+                Text(tr("Рейтинг Эло по партиям против Stockfish, по шкале программ CCRL — с рейтингом FIDE или lichess напрямую не сравнивается.",
+                    "Elo rating from games against Stockfish, on the CCRL engine scale — not directly comparable with FIDE or lichess.",
+                    "Elo reitings pēc partijām pret Stockfish, pēc programmu skalas CCRL — tieši nav salīdzināms ar FIDE vai lichess."),
+                    color = p.secondary, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            }
+            Spacer(Modifier.height(24.dp))
+            SectionTitle(tr("Против Stockfish", "Against Stockfish", "Pret Stockfish"))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
                 GameViewModel.Levels.forEachIndexed { n, l ->
                     if (n > 0) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
                     val w = vm.stat("stat_${l.skill}_w"); val d = vm.stat("stat_${l.skill}_d"); val lo = vm.stat("stat_${l.skill}_l")
-                    StatRow(l.name, if (w + d + lo == 0) "партий не было" else listOf(
-                        plural(w, "победа", "победы", "побед"), plural(d, "ничья", "ничьи", "ничьих"),
-                        plural(lo, "поражение", "поражения", "поражений")).joinToString(" · "))
+                    StatRow(l.name, if (w + d + lo == 0) tr("партий не было", "no games yet", "partiju nav bijis") else listOf(
+                        plural(w, Triple("победа", "победы", "побед"), "win" to "wins", Triple("uzvara", "uzvaras", "uzvaru")),
+                        plural(d, Triple("ничья", "ничьи", "ничьих"), "draw" to "draws", Triple("neizšķirts", "neizšķirti", "neizšķirtu")),
+                        plural(lo, Triple("поражение", "поражения", "поражений"), "loss" to "losses", Triple("zaudējums", "zaudējumi", "zaudējumu"))).joinToString(" · "))
                 }
             }
             Spacer(Modifier.height(24.dp))
-            SectionTitle("Вдвоём")
+            SectionTitle(tr("Вдвоём", "Two players", "Divatā"))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
-                StatRow("Белые победили", plural(vm.stat("stat_two_white"), "раз", "раза", "раз"))
+                StatRow(tr("Белые победили", "White won", "Baltie uzvarēja"), plural(vm.stat("stat_two_white"), Triple("раз", "раза", "раз"), "time" to "times", Triple("reizi", "reizes", "reižu")))
                 Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
-                StatRow("Чёрные победили", plural(vm.stat("stat_two_black"), "раз", "раза", "раз"))
+                StatRow(tr("Чёрные победили", "Black won", "Melnie uzvarēja"), plural(vm.stat("stat_two_black"), Triple("раз", "раза", "раз"), "time" to "times", Triple("reizi", "reizes", "reižu")))
                 Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
-                StatRow("Ничьи", plural(vm.stat("stat_two_draw"), "партия", "партии", "партий"))
+                StatRow(tr("Ничьи", "Draws", "Neizšķirti"), plural(vm.stat("stat_two_draw"), Triple("партия", "партии", "партий"), "game" to "games", Triple("partija", "partijas", "partiju")))
             }
-            Text("Считаются только законченные партии: мат, ничья, сдача, время.",
+            Text(tr("Считаются только законченные партии: мат, ничья, сдача, время.", "Only finished games count: checkmate, draw, resignation, time.", "Skaitās tikai pabeigtas partijas: mats, neizšķirts, padošanās, laiks."),
                 color = p.secondary, fontSize = 13.sp, modifier = Modifier.padding(top = 10.dp, start = 4.dp))
             Spacer(Modifier.height(20.dp))
-            Pill("Сбросить статистику", Modifier.fillMaxWidth(), filled = false) { confirmReset = true }
+            Pill(tr("Сбросить статистику", "Reset statistics", "Atiestatīt statistiku"), Modifier.fillMaxWidth(), filled = false) { confirmReset = true }
         }
     }
     if (confirmReset) AlertDialog(
         onDismissRequest = { confirmReset = false },
-        title = { Text("Сбросить статистику?") },
-        text = { Text("Все счётчики партий обнулятся. Отменить это нельзя.") },
-        confirmButton = { TextButton({ vm.resetStats(); confirmReset = false }) { Text("Сбросить", color = Color(0xFFFF3B30)) } },
-        dismissButton = { TextButton({ confirmReset = false }) { Text("Отмена") } },
+        title = { Text(tr("Сбросить статистику?", "Reset statistics?", "Atiestatīt statistiku?")) },
+        text = { Text(tr("Все счётчики партий и рейтинг обнулятся. Отменить это нельзя.", "All game counters and the rating will be reset. This cannot be undone.", "Visi partiju skaitītāji un reitings tiks nodzēsti. To nevar atsaukt.")) },
+        confirmButton = { TextButton({ vm.resetStats(); confirmReset = false }) { Text(tr("Сбросить", "Reset", "Atiestatīt"), color = Color(0xFFFF3B30)) } },
+        dismissButton = { TextButton({ confirmReset = false }) { Text(tr("Отмена", "Cancel", "Atcelt")) } },
     )
 }
 
@@ -931,7 +1075,7 @@ private fun StatRow(title: String, value: String) {
 /** О программе: версия, из чего сделана, лицензии. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AboutSheet(onDismiss: () -> Unit) {
+fun AboutSheet(vm: GameViewModel, onDismiss: () -> Unit) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
     val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }
@@ -942,16 +1086,28 @@ fun AboutSheet(onDismiss: () -> Unit) {
         }) {
         Column(Modifier.navigationBarsPadding().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Text("Шахматы", color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+            Text(tr("Шахматы", "Chess", "Šahs"), color = p.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                 modifier = Modifier.padding(top = 12.dp))
-            Text("Версия $version", color = p.secondary, fontSize = 15.sp, modifier = Modifier.padding(bottom = 20.dp))
-            SectionTitle("Из чего сделана")
+            Text(tr("Версия", "Version", "Versija") + " $version", color = p.secondary, fontSize = 15.sp, modifier = Modifier.padding(bottom = 20.dp))
+            Pill(tr("Проверить обновления", "Check for updates", "Pārbaudīt atjauninājumus"), Modifier.fillMaxWidth(),
+                filled = false) { vm.checkForUpdate(force = true) }
+            vm.updateCheckResult?.let {
+                Text(it, color = p.secondary, fontSize = 14.sp, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+            }
+            vm.update?.let { r ->
+                Text(tr("Открыть страницу версии", "Open release page", "Atvērt versijas lapu"), color = p.accent, fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable {
+                        ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(r.url)))
+                    }.padding(4.dp))
+            }
+            Spacer(Modifier.height(20.dp))
+            SectionTitle(tr("Из чего сделана", "Built with", "No kā veidota"))
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface)) {
                 val parts = listOf(
-                    Triple("Stockfish 19", "Шахматный движок · GPL-3.0", "stockfishchess.org"),
-                    Triple("shakmaty", "Правила шахмат (Rust) · GPL-3.0", "github.com/niklasf/shakmaty"),
-                    Triple("serde, serde_json", "Чтение и запись JSON (Rust) · MIT / Apache-2.0", "serde.rs"),
-                    Triple("Jetpack Compose", "Интерфейс Android · Apache-2.0", "developer.android.com"),
+                    Triple("Stockfish 19", tr("Шахматный движок · GPL-3.0", "Chess engine · GPL-3.0", "Šaha dzinējs · GPL-3.0"), "stockfishchess.org"),
+                    Triple("shakmaty", tr("Правила шахмат (Rust) · GPL-3.0", "Chess rules (Rust) · GPL-3.0", "Šaha noteikumi (Rust) · GPL-3.0"), "github.com/niklasf/shakmaty"),
+                    Triple("serde, serde_json", tr("Чтение и запись JSON (Rust) · MIT / Apache-2.0", "Reading and writing JSON (Rust) · MIT / Apache-2.0", "JSON lasīšana un rakstīšana (Rust) · MIT / Apache-2.0"), "serde.rs"),
+                    Triple("Jetpack Compose", tr("Интерфейс Android · Apache-2.0", "Android interface · Apache-2.0", "Android saskarne · Apache-2.0"), "developer.android.com"),
                 )
                 parts.forEachIndexed { n, (name, what, site) ->
                     if (n > 0) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(p.separator))
@@ -963,13 +1119,25 @@ fun AboutSheet(onDismiss: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(20.dp))
-            SectionTitle("Лицензия")
-            Text("Игра — свободная программа: её можно копировать, давать другим и изменять на условиях " +
-                "GNU General Public License версии 3 (GPL-3.0). Программа распространяется без каких-либо гарантий. " +
-                "Тот, кто дал вам игру, обязан по вашей просьбе дать и её исходный код.",
+            SectionTitle(tr("Лицензия", "License", "Licence"))
+            Text(tr(
+                "Игра — свободная программа: её можно копировать, давать другим и изменять на условиях " +
+                    "GNU General Public License версии 3 (GPL-3.0). Программа распространяется без каких-либо гарантий. " +
+                    "Тот, кто дал вам игру, обязан по вашей просьбе дать и её исходный код.",
+                "This game is free software: you can copy, share and modify it under the terms of the " +
+                    "GNU General Public License version 3 (GPL-3.0). It comes with no warranty of any kind. " +
+                    "Whoever gave you the game must also give you its source code if you ask.",
+                "Spēle ir brīva programma: to var kopēt, dot citiem un mainīt saskaņā ar " +
+                    "GNU General Public License 3. versiju (GPL-3.0). Programma tiek izplatīta bez jebkādām garantijām. " +
+                    "Tam, kurš jums iedeva spēli, pēc jūsu lūguma jāiedod arī tās pirmkods.",
+            ),
                 color = p.text, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            Text(tr("Исходный код", "Source code", "Pirmkods") + ": github.com/${Updates.REPO}", color = p.accent, fontSize = 15.sp,
+                modifier = Modifier.padding(top = 10.dp, start = 4.dp).clickable {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/${Updates.REPO}")))
+                })
             Spacer(Modifier.height(12.dp))
-            Pill(if (showLicense) "Скрыть текст лицензии" else "Текст лицензии GPL-3.0", Modifier.fillMaxWidth(),
+            Pill(if (showLicense) tr("Скрыть текст лицензии", "Hide license text", "Paslēpt licences tekstu") else tr("Текст лицензии GPL-3.0", "GPL-3.0 license text", "GPL-3.0 licences teksts"), Modifier.fillMaxWidth(),
                 filled = false) { showLicense = !showLicense }
             if (showLicense) {
                 // Склеить строки внутри абзацев: в файле они разбиты по 70 символов.
@@ -984,14 +1152,6 @@ fun AboutSheet(onDismiss: () -> Unit) {
     }
 }
 
-fun plural(n: Int, one: String, few: String, many: String): String {
-    val w = when {
-        n % 10 == 1 && n % 100 != 11 -> one
-        n % 10 in 2..4 && n % 100 !in 12..14 -> few
-        else -> many
-    }
-    return "$n $w"
-}
 
 @Composable
 private fun <T> Segmented(options: List<Pair<String, T>>, selected: T, onSelect: (T) -> Unit) {
@@ -1030,7 +1190,7 @@ fun PromotionOverlay(vm: GameViewModel, rotated: Boolean) {
                 .background(p.surface).noRippleClick {}.padding(20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("Превратить пешку в", color = p.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(tr("Превратить пешку в", "Promote pawn to", "Pārvērst bandinieku par"), color = p.text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for (uci in vm.pendingPromotion) {
@@ -1041,7 +1201,7 @@ fun PromotionOverlay(vm: GameViewModel, rotated: Boolean) {
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text("Отмена", color = p.accent, fontSize = 17.sp,
+            Text(tr("Отмена", "Cancel", "Atcelt"), color = p.accent, fontSize = 17.sp,
                 modifier = Modifier.clickable { vm.pendingPromotion = emptyList() }.padding(8.dp))
         }
     }
@@ -1056,6 +1216,6 @@ fun pieceRes(code: String): Int = when (code) {
 
 fun evalText(s: GameState?): String? {
     s ?: return null
-    s.evalMate?.let { return if (it > 0) "Мат белыми за $it" else "Мат чёрными за ${-it}" }
+    s.evalMate?.let { return if (it > 0) tr("Мат белыми за $it", "White mates in $it", "Baltie matē $it gājienos") else tr("Мат чёрными за ${-it}", "Black mates in ${-it}", "Melnie matē ${-it} gājienos") }
     return s.evalCp?.let { "%+.1f".format(it / 100.0) }
 }

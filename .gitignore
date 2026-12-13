@@ -13,3 +13,4 @@ android/local.properties
 *.jks
 *.keystore
 .DS_Store
+android/app/src/main/jniLibs/arm64-v8a/libstockfish.so

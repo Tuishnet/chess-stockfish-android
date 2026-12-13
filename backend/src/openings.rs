@@ -212,3 +212,125 @@ pub fn name(moves: &[String]) -> Option<&'static str> {
         .max_by_key(|(len, _)| *len)
         .map(|(_, name)| name)
 }
+
+/// Названия дебютов на английском и латышском: (русское, английское, латышское).
+const TRANSLATIONS: &[(&str, &str, &str)] = &[
+    ("Английское начало", "English Opening", "Angļu atklātne"),
+    ("Английское начало, симметричный вариант", "English Opening, Symmetrical Variation", "Angļu atklātne, simetriskais variants"),
+    ("Английское начало, сицилианский вариант", "English Opening, Reversed Sicilian", "Angļu atklātne, sicīliešu variants"),
+    ("Атака Тромповского", "Trompowsky Attack", "Trompovska uzbrukums"),
+    ("Будапештский гамбит", "Budapest Gambit", "Budapeštas gambīts"),
+    ("Венгерская защита", "Hungarian Defence", "Ungāru aizsardzība"),
+    ("Венская партия", "Vienna Game", "Vīnes partija"),
+    ("Волжский гамбит", "Benko Gambit", "Volgas gambīts"),
+    ("Гамбит Блэкмара — Димера", "Blackmar–Diemer Gambit", "Blekmāra–Dīmera gambīts"),
+    ("Гамбит Гёринга", "Göring Gambit", "Gēringa gambīts"),
+    ("Гамбит Фрома", "From's Gambit", "Froma gambīts"),
+    ("Гамбит Эванса", "Evans Gambit", "Evansa gambīts"),
+    ("Гамбит Энглунда", "Englund Gambit", "Englunda gambīts"),
+    ("Голландская защита", "Dutch Defence", "Holandiešu aizsardzība"),
+    ("Голландская защита, ленинградский вариант", "Dutch Defence, Leningrad Variation", "Holandiešu aizsardzība, Ļeņingradas variants"),
+    ("Дебют Берда", "Bird's Opening", "Bērda atklātne"),
+    ("Дебют Ларсена", "Larsen's Opening", "Larsena atklātne"),
+    ("Дебют Понциани", "Ponziani Opening", "Pončāni atklātne"),
+    ("Дебют Рети", "Réti Opening", "Rēti atklātne"),
+    ("Дебют Сокольского", "Polish Opening", "Sokoļska atklātne"),
+    ("Дебют королевской пешки", "King's Pawn Opening", "Karaļa bandinieka atklātne"),
+    ("Дебют слона", "Bishop's Opening", "Laidņa atklātne"),
+    ("Дебют трёх коней", "Three Knights Game", "Trīs zirdziņu partija"),
+    ("Дебют ферзевой пешки", "Queen's Pawn Opening", "Dāmas bandinieka atklātne"),
+    ("Дебют четырёх коней", "Four Knights Game", "Četru zirdziņu partija"),
+    ("Защита Алехина", "Alekhine's Defence", "Aļehina aizsardzība"),
+    ("Защита Бенони", "Benoni Defence", "Benoni aizsardzība"),
+    ("Защита Грюнфельда", "Grünfeld Defence", "Grīnfelda aizsardzība"),
+    ("Защита Дамиано", "Damiano Defence", "Damiāno aizsardzība"),
+    ("Защита Каро — Канн", "Caro–Kann Defence", "Karo–Kanna aizsardzība"),
+    ("Защита Каро — Канн, атака Панова", "Caro–Kann Defence, Panov Attack", "Karo–Kanna aizsardzība, Panova uzbrukums"),
+    ("Защита Каро — Канн, вариант продвижения", "Caro–Kann Defence, Advance Variation", "Karo–Kanna aizsardzība, virzīšanās variants"),
+    ("Защита Каро — Канн, классический вариант", "Caro–Kann Defence, Classical Variation", "Karo–Kanna aizsardzība, klasiskais variants"),
+    ("Защита Каро — Канн, разменный вариант", "Caro–Kann Defence, Exchange Variation", "Karo–Kanna aizsardzība, maiņas variants"),
+    ("Защита Нимцовича (1…Кc6)", "Nimzowitsch Defence", "Nimcoviča aizsardzība (1…Zc6)"),
+    ("Защита Нимцовича", "Nimzo-Indian Defence", "Nimcoviča aizsardzība"),
+    ("Защита Оуэна", "Owen's Defence", "Ouena aizsardzība"),
+    ("Защита Пирца — Уфимцева", "Pirc Defence", "Pirca–Ufimceva aizsardzība"),
+    ("Защита Тарраша", "Tarrasch Defence", "Tarraša aizsardzība"),
+    ("Защита Филидора", "Philidor Defence", "Filidora aizsardzība"),
+    ("Защита Чигорина", "Chigorin Defence", "Čigorina aizsardzība"),
+    ("Защита двух коней", "Two Knights Defence", "Divu zirdziņu aizsardzība"),
+    ("Защита двух коней, вариант с Кg5", "Two Knights Defence, Knight Attack", "Divu zirdziņu aizsardzība, variants ar Zg5"),
+    ("Индийская защита", "Indian Defence", "Indiešu aizsardzība"),
+    ("Испанская партия", "Ruy Lopez", "Spāņu partija"),
+    ("Испанская партия, берлинская защита", "Ruy Lopez, Berlin Defence", "Spāņu partija, Berlīnes aizsardzība"),
+    ("Испанская партия, гамбит Шлимана", "Ruy Lopez, Schliemann Gambit", "Spāņu partija, Šlīmaņa gambīts"),
+    ("Испанская партия, закрытый вариант", "Ruy Lopez, Closed", "Spāņu partija, slēgtais variants"),
+    ("Испанская партия, открытый вариант", "Ruy Lopez, Open", "Spāņu partija, atklātais variants"),
+    ("Испанская партия, разменный вариант", "Ruy Lopez, Exchange Variation", "Spāņu partija, maiņas variants"),
+    ("Итальянская партия", "Italian Game", "Itāļu partija"),
+    ("Итальянская партия, Джуоко пианиссимо", "Italian Game, Giuoco Pianissimo", "Itāļu partija, Džuoko pjanissimo"),
+    ("Итальянская партия, Джуоко пиано", "Italian Game, Giuoco Piano", "Itāļu partija, Džuoko pjano"),
+    ("Каталонское начало", "Catalan Opening", "Katalāņu atklātne"),
+    ("Контргамбит Альбина", "Albin Countergambit", "Albina pretgambīts"),
+    ("Контргамбит Фалькбеера", "Falkbeer Countergambit", "Falkbēra pretgambīts"),
+    ("Королевский гамбит", "King's Gambit", "Karaļa gambīts"),
+    ("Королевский гамбит, отказанный", "King's Gambit Declined", "Karaļa gambīts, nepieņemtais"),
+    ("Королевский гамбит, принятый", "King's Gambit Accepted", "Karaļa gambīts, pieņemtais"),
+    ("Латышский гамбит", "Latvian Gambit", "Latviešu gambīts"),
+    ("Лондонская система", "London System", "Londonas sistēma"),
+    ("Новоиндийская защита", "Queen's Indian Defence", "Dāmas indiešu aizsardzība"),
+    ("Открытая игра", "Open Game", "Atklātā spēle"),
+    ("Полуславянская защита", "Semi-Slav Defence", "Pusslāvu aizsardzība"),
+    ("Русская партия", "Petrov's Defence", "Krievu partija"),
+    ("Северный гамбит", "Danish Gambit", "Ziemeļu gambīts"),
+    ("Сицилианская защита", "Sicilian Defence", "Sicīliešu aizsardzība"),
+    ("Сицилианская защита, атака Гран-при", "Sicilian Defence, Grand Prix Attack", "Sicīliešu aizsardzība, Grand Prix uzbrukums"),
+    ("Сицилианская защита, вариант Алапина", "Sicilian Defence, Alapin Variation", "Sicīliešu aizsardzība, Alapina variants"),
+    ("Сицилианская защита, вариант Найдорфа", "Sicilian Defence, Najdorf Variation", "Sicīliešu aizsardzība, Naidorfa variants"),
+    ("Сицилианская защита, вариант Паульсена", "Sicilian Defence, Paulsen Variation", "Sicīliešu aizsardzība, Paulsena variants"),
+    ("Сицилианская защита, вариант Россолимо", "Sicilian Defence, Rossolimo Variation", "Sicīliešu aizsardzība, Rosolimo variants"),
+    ("Сицилианская защита, вариант Свешникова", "Sicilian Defence, Sveshnikov Variation", "Sicīliešu aizsardzība, Svešņikova variants"),
+    ("Сицилианская защита, вариант Тайманова", "Sicilian Defence, Taimanov Variation", "Sicīliešu aizsardzība, Taimanova variants"),
+    ("Сицилианская защита, вариант дракона", "Sicilian Defence, Dragon Variation", "Sicīliešu aizsardzība, pūķa variants"),
+    ("Сицилианская защита, гамбит Смит-Морра", "Sicilian Defence, Smith–Morra Gambit", "Sicīliešu aizsardzība, Smita–Morras gambīts"),
+    ("Сицилианская защита, закрытый вариант", "Sicilian Defence, Closed", "Sicīliešu aizsardzība, slēgtais variants"),
+    ("Сицилианская защита, классический вариант", "Sicilian Defence, Classical Variation", "Sicīliešu aizsardzība, klasiskais variants"),
+    ("Сицилианская защита, московский вариант", "Sicilian Defence, Moscow Variation", "Sicīliešu aizsardzība, Maskavas variants"),
+    ("Сицилианская защита, схевенингенский вариант", "Sicilian Defence, Scheveningen Variation", "Sicīliešu aizsardzība, Ševeningenas variants"),
+    ("Скандинавская защита", "Scandinavian Defence", "Skandināvu aizsardzība"),
+    ("Славянская защита", "Slav Defence", "Slāvu aizsardzība"),
+    ("Современная защита", "Modern Defence", "Modernā aizsardzība"),
+    ("Староиндийская защита", "King's Indian Defence", "Karaļa indiešu aizsardzība"),
+    ("Ферзевый гамбит", "Queen's Gambit", "Dāmas gambīts"),
+    ("Ферзевый гамбит, отказанный", "Queen's Gambit Declined", "Dāmas gambīts, nepieņemtais"),
+    ("Ферзевый гамбит, принятый", "Queen's Gambit Accepted", "Dāmas gambīts, pieņemtais"),
+    ("Французская защита", "French Defence", "Franču aizsardzība"),
+    ("Французская защита, вариант Винавера", "French Defence, Winawer Variation", "Franču aizsardzība, Vinavera variants"),
+    ("Французская защита, вариант Рубинштейна", "French Defence, Rubinstein Variation", "Franču aizsardzība, Rubinšteina variants"),
+    ("Французская защита, вариант Тарраша", "French Defence, Tarrasch Variation", "Franču aizsardzība, Tarraša variants"),
+    ("Французская защита, вариант продвижения", "French Defence, Advance Variation", "Franču aizsardzība, virzīšanās variants"),
+    ("Французская защита, классический вариант", "French Defence, Classical Variation", "Franču aizsardzība, klasiskais variants"),
+    ("Французская защита, разменный вариант", "French Defence, Exchange Variation", "Franču aizsardzība, maiņas variants"),
+    ("Центральный дебют", "Center Game", "Centra atklātne"),
+    ("Шотландская партия", "Scotch Game", "Skotu partija"),
+    ("Шотландский гамбит", "Scotch Gambit", "Skotu gambīts"),
+];
+
+/// Название дебюта на трёх языках: (ru, en, lv). Если перевода нет — русское.
+pub fn names(moves: &[String]) -> Option<[&'static str; 3]> {
+    let ru = name(moves)?;
+    Some(
+        TRANSLATIONS
+            .iter()
+            .find(|(r, _, _)| *r == ru)
+            .map(|(r, en, lv)| [*r, *en, *lv])
+            .unwrap_or([ru, ru, ru]),
+    )
+}
+
+#[cfg(test)]
+pub fn untranslated() -> Vec<&'static str> {
+    OPENINGS
+        .iter()
+        .map(|(_, n)| *n)
+        .filter(|n| !TRANSLATIONS.iter().any(|(r, _, _)| r == n))
+        .collect()
+}

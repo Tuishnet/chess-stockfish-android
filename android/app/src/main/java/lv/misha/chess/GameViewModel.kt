@@ -38,6 +38,13 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
     var showHints by mutableStateOf(prefs.getBoolean("hints", true)); private set
     var showChances by mutableStateOf(prefs.getBoolean("chances", true)); private set
 
+    // Обновления: проверять ли раз в день и что нашли.
+    var checkUpdates by mutableStateOf(prefs.getBoolean("checkUpdates", true)); private set
+    var update by mutableStateOf<Updates.Release?>(null); private set
+    /** Итог ручной проверки для экрана «О программе»; null — не проверяли. */
+    var updateCheckResult by mutableStateOf<String?>(null); private set
+    val appVersion: String = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: "?"
+
     // Оформление
     var themeIndex by mutableIntStateOf(prefs.getInt("theme", 0)); private set
     /** В тёмной теме телефона доска становится тёмной. */
@@ -90,7 +97,7 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             } catch (e: Exception) {
-                main.post { startupError = "Не удалось запустить бэкенд: ${e.message}" }
+                main.post { startupError = tr("Не удалось запустить бэкенд", "Could not start the backend", "Neizdevās palaist aizmugursistēmu") + ": ${e.message}" }
             }
         }
     }
@@ -321,8 +328,8 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
                 resigned != null -> if (resigned == "white") "0-1" else "1-0"
                 drawAgreed -> "1/2-1/2"
                 !s.gameOver -> "*"
-                s.status.contains("Победили белые") -> "1-0"
-                s.status.contains("Победили чёрные") -> "0-1"
+                s.outcomeCode == "white_wins" -> "1-0"
+                s.outcomeCode == "black_wins" -> "0-1"
                 else -> "1/2-1/2"
             }
         }
@@ -333,12 +340,12 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val date = java.text.SimpleDateFormat("yyyy.MM.dd", java.util.Locale.US).format(java.util.Date())
         val engine = "Stockfish 19 (${level.name})"
         val (white, black) = when {
-            !vsEngine -> "Белые" to "Чёрные"
-            playerIsWhite -> "Игрок" to engine
-            else -> engine to "Игрок"
+            !vsEngine -> tr("Белые", "White", "Baltie") to tr("Чёрные", "Black", "Melnie")
+            playerIsWhite -> tr("Игрок", "Player", "Spēlētājs") to engine
+            else -> engine to tr("Игрок", "Player", "Spēlētājs")
         }
         val tags = mutableListOf(
-            "Event" to "Шахматы со Stockfish", "Site" to "?", "Date" to date, "Round" to "-",
+            "Event" to tr("Шахматы со Stockfish", "Chess with Stockfish", "Šahs ar Stockfish"), "Site" to "?", "Date" to date, "Round" to "-",
             "White" to white, "Black" to black, "Result" to result,
         )
         s.opening?.let { tags += "Opening" to it }
@@ -371,8 +378,26 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         val key = statKey()
         if (key == recorded) return
         val e = prefs.edit()
-        recorded?.let { e.putInt(it, (prefs.getInt(it, 0) - 1).coerceAtLeast(0)) }
-        key?.let { e.putInt(it, prefs.getInt(it, 0) + 1) }
+        recorded?.let {
+            e.putInt(it, (prefs.getInt(it, 0) - 1).coerceAtLeast(0))
+            // Вернуть рейтинг, каким он был до этой партии.
+            if (prefs.contains("ratingUndo")) {
+                e.putFloat("rating", prefs.getFloat("ratingUndo", StartRating))
+                e.putInt("ratedGames", prefs.getInt("ratedGamesUndo", 0))
+                e.remove("ratingUndo")
+            }
+        }
+        key?.let {
+            e.putInt(it, prefs.getInt(it, 0) + 1)
+            if (vsEngine) {
+                val r = prefs.getFloat("rating", StartRating)
+                val n = prefs.getInt("ratedGames", 0)
+                val score = when { it.endsWith("_w") -> 1.0; it.endsWith("_d") -> 0.5; else -> 0.0 }
+                e.putFloat("ratingUndo", r).putInt("ratedGamesUndo", n)
+                e.putFloat("rating", newRating(r, n, LevelElo.getValue(level.skill), score).toFloat())
+                e.putInt("ratedGames", n + 1)
+            }
+        }
         recorded = key
         e.putString("recorded", key).apply()
         statsVersion++
@@ -380,11 +405,50 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stat(key: String) = prefs.getInt(key, 0)
 
+    /** Примерный рейтинг по партиям против Stockfish и число этих партий. */
+    val rating: Pair<Int, Int>
+        get() {
+            @Suppress("UNUSED_VARIABLE") val v = statsVersion
+            return Math.round(prefs.getFloat("rating", StartRating)) to prefs.getInt("ratedGames", 0)
+        }
+
     fun resetStats() {
         val e = prefs.edit()
-        prefs.all.keys.filter { it.startsWith("stat_") }.forEach { e.remove(it) }
+        prefs.all.keys.filter { it.startsWith("stat_") || it.startsWith("rating") || it.startsWith("ratedGames") }
+            .forEach { e.remove(it) }
         e.apply()
         statsVersion++
+    }
+
+    fun changeCheckUpdates(on: Boolean) {
+        checkUpdates = on
+        prefs.edit().putBoolean("checkUpdates", on).apply()
+        if (!on) update = null
+    }
+
+    /** Проверить новую версию: сама — не чаще раза в сутки, вручную ([force]) — сразу. */
+    fun checkForUpdate(force: Boolean = false) {
+        if (!force && (!checkUpdates || System.currentTimeMillis() - prefs.getLong("updateChecked", 0) < 24 * 3600_000L)) return
+        if (force) updateCheckResult = tr("Проверяю…", "Checking…", "Pārbaudu…")
+        Thread {
+            val r = Updates.latest()
+            main.post {
+                if (r != null) prefs.edit().putLong("updateChecked", System.currentTimeMillis()).apply()
+                val isNew = r != null && Updates.newer(r.version, appVersion)
+                if (isNew && (force || prefs.getString("skipVersion", null) != r!!.version)) update = r
+                if (force) updateCheckResult = when {
+                    r == null -> tr("Не удалось связаться с GitHub", "Could not reach GitHub", "Neizdevās sazināties ar GitHub")
+                    isNew -> tr("Вышла версия ${r.version}", "Version ${r.version} is available", "Pieejama versija ${r.version}")
+                    else -> tr("У вас последняя версия", "You have the latest version", "Jums ir jaunākā versija")
+                }
+            }
+        }.start()
+    }
+
+    /** Скрыть сообщение об этой версии до следующей. */
+    fun skipUpdate() {
+        update?.let { prefs.edit().putString("skipVersion", it.version).apply() }
+        update = null
     }
 
     fun setAutoDark(on: Boolean) {
@@ -500,20 +564,29 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         get() {
             val s = state ?: return ""
             if (s.gameOver) {
-                val mateFor = when {
-                    s.status.contains("Победили белые") -> true
-                    s.status.contains("Победили чёрные") -> false
+                val mateFor = when (s.outcomeCode) {
+                    "white_wins" -> true
+                    "black_wins" -> false
                     else -> null
                 }
                 return when (mateFor) {
-                    null -> s.status.removePrefix("Ничья: ").let { if (it == s.status) it else "Ничья · $it" }
-                    playerIsWhite -> "Мат. Вы победили"
-                    else -> "Мат. Победил Stockfish"
+                    null -> outcomeText(s.outcomeCode)
+                    playerIsWhite -> tr("Мат. Вы победили", "Checkmate. You won", "Mats. Jūs uzvarējāt")
+                    else -> tr("Мат. Победил Stockfish", "Checkmate. Stockfish won", "Mats. Uzvarēja Stockfish")
                 }
             }
-            if (thinking || s.turn != playerColor) return "Stockfish думает…"
-            return if (s.inCheck) "Шах" else "Ваш ход"
+            if (thinking || s.turn != playerColor) return tr("Stockfish думает…", "Stockfish is thinking…", "Stockfish domā…")
+            return if (s.inCheck) tr("Шах", "Check", "Šahs") else tr("Ваш ход", "Your move", "Jūsu gājiens")
         }
+
+    /** Ничья по правилам — текстом на текущем языке. */
+    fun outcomeText(code: String?): String = when (code) {
+        "stalemate" -> tr("Пат — ничья", "Stalemate — draw", "Pats — neizšķirts")
+        "insufficient" -> tr("Ничья · мало материала", "Draw · insufficient material", "Neizšķirts · nepietiek materiāla")
+        "fifty" -> tr("Ничья · правило 50 ходов", "Draw · 50-move rule", "Neizšķirts · 50 gājienu noteikums")
+        "repetition" -> tr("Ничья · троекратное повторение", "Draw · threefold repetition", "Neizšķirts · trīskārtēja atkārtošanās")
+        else -> ""
+    }
 
     fun undo() {
         val s = state ?: return
@@ -601,13 +674,34 @@ class GameViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    data class Level(val name: String, val skill: Int)
+    /** Уровень Stockfish; название — на текущем языке. */
+    data class Level(val skill: Int) {
+        val name: String get() = when (skill) {
+            0 -> tr("Новичок", "Beginner", "Iesācējs")
+            5 -> tr("Любитель", "Amateur", "Amatieris")
+            10 -> tr("Клубный", "Club", "Klubs")
+            15 -> tr("Мастер", "Master", "Meistars")
+            else -> tr("Максимум", "Maximum", "Maksimums")
+        }
+    }
 
     companion object {
-        val Levels = listOf(
-            Level("Новичок", 0), Level("Любитель", 5), Level("Клубный", 10),
-            Level("Мастер", 15), Level("Максимум", 20),
-        )
+        val Levels = listOf(Level(0), Level(5), Level(10), Level(15), Level(20))
+
+        /**
+         * Сила уровней по шкале CCRL Blitz (рейтинги программ, не FIDE и не lichess).
+         * Обращена формула UCI_Elo → Skill Level из исходников Stockfish 19 (search.h);
+         * уровень 20 — верхний край этой шкалы.
+         */
+        val LevelElo = mapOf(0 to 1347.0, 5 to 2197.0, 10 to 2786.0, 15 to 3057.0, 20 to 3190.0)
+        const val StartRating = 1200f
+
+        /** Рейтинг Эло после партии: первые 20 партий меняют его сильнее (K = 40), дальше K = 20. */
+        fun newRating(r: Float, games: Int, opp: Double, score: Double): Double {
+            val expected = 1 / (1 + Math.pow(10.0, (opp - r) / 400))
+            val k = if (games < 20) 40 else 20
+            return r + k * (score - expected)
+        }
 
         fun name(i: Int) = "${"abcdefgh"[i % 8]}${8 - i / 8}"
         fun index(sq: String): Int? {

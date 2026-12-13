@@ -93,6 +93,11 @@ struct State {
     positions: Vec<String>,
     /// Название дебюта по справочнику.
     opening: Option<&'static str>,
+    /// То же на трёх языках: [ru, en, lv].
+    opening_names: Option<[&'static str; 3]>,
+    /// Итог партии для интерфейса на любом языке: white_wins, black_wins, stalemate,
+    /// insufficient, fifty, repetition; null — партия идёт.
+    outcome_code: Option<&'static str>,
 }
 
 struct Engine {
@@ -369,24 +374,24 @@ impl Game {
         }
     }
 
-    fn outcome(&self) -> Option<String> {
+    /// Итог партии кодом (см. State::outcome_code).
+    fn outcome_code(&self) -> Option<&'static str> {
         let pos = self.pos();
         if pos.is_checkmate() {
-            let winner = if pos.turn() == Color::White {
-                "чёрные"
+            return Some(if pos.turn() == Color::White {
+                "black_wins"
             } else {
-                "белые"
-            };
-            return Some(format!("Мат! Победили {winner}"));
+                "white_wins"
+            });
         }
         if pos.is_stalemate() {
-            return Some("Пат — ничья".into());
+            return Some("stalemate");
         }
         if pos.is_insufficient_material() {
-            return Some("Ничья: недостаточно материала".into());
+            return Some("insufficient");
         }
         if pos.halfmoves() >= 100 {
-            return Some("Ничья по правилу 50 ходов".into());
+            return Some("fifty");
         }
         let key = Self::rep_key(pos);
         if self
@@ -396,9 +401,23 @@ impl Game {
             .count()
             >= 3
         {
-            return Some("Ничья: троекратное повторение".into());
+            return Some("repetition");
         }
         None
+    }
+
+    fn outcome(&self) -> Option<String> {
+        Some(
+            match self.outcome_code()? {
+                "white_wins" => "Мат! Победили белые",
+                "black_wins" => "Мат! Победили чёрные",
+                "stalemate" => "Пат — ничья",
+                "insufficient" => "Ничья: недостаточно материала",
+                "fifty" => "Ничья по правилу 50 ходов",
+                _ => "Ничья: троекратное повторение",
+            }
+            .into(),
+        )
     }
 
     fn state(&self, engine: &str, error: Option<String>) -> State {
@@ -474,6 +493,8 @@ impl Game {
                 .map(|p| Self::fen(p).split(' ').next().unwrap_or("").to_string())
                 .collect(),
             opening: openings::name(&self.moves_san),
+            opening_names: openings::names(&self.moves_san),
+            outcome_code: self.outcome_code(),
         }
     }
 }
@@ -884,6 +905,17 @@ mod tests {
     }
 
     /// Каждая строка справочника — законные ходы, а название находится по ней самой.
+    #[test]
+    fn openings_translated() {
+        assert_eq!(openings::untranslated(), Vec::<&str>::new());
+        let g = game("e2e4 e7e5 g1f3 f7f5");
+        assert_eq!(
+            g.state("", None).opening_names,
+            Some(["Латышский гамбит", "Latvian Gambit", "Latviešu gambīts"])
+        );
+        assert_eq!(game("f2f3 e7e5 g2g4 d8h4").outcome_code(), Some("black_wins"));
+    }
+
     #[test]
     fn opening_table_is_legal() {
         for (line, name) in openings::table() {
